@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeOutfits } from '../../services/stylistLogic.js';
 import { STYLIST_EVALUATION_FIXTURES } from '../../services/agentEvaluationFixtures.js';
-import { getActiveStylistProfile } from '../../services/stylistService.js';
+import { analyzeWardrobeGaps, buildFallbackOutfits, generateOutfits, getActiveStylistProfile } from '../../services/stylistService.js';
+import { buildSampleCloset } from '../../services/sampleCloset.js';
 import { Category, PatternType, type WardrobeItem, type OutfitRecommendation } from '../../types.js';
 
 const item = (id: string, category: Category, colorFamily: string, subcategory: string): WardrobeItem => ({
@@ -113,4 +114,29 @@ test('active stylist profile exposes versioned prompt and fallback metadata', ()
   assert.match(profile.chatPromptVersion, /stylist-chat-v/);
   assert.equal(profile.fallbackStrategy, 'deterministic_capsule_builder');
   assert.ok(profile.timeoutMs > 0);
+});
+
+test('looks can be made with no AI at all', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => new Response('<!doctype html>', { status: 404 }));
+  const closet = buildSampleCloset();
+  const looks = await generateOutfits(closet, 'Date Night', 'Minimalist', 'cold rain');
+  assert.equal(looks.length, 3);
+  assert.equal(new Set(looks.map((look) => look.itemIds.slice(0, 2).join())).size, 3);
+  for (const look of looks) {
+    const categories = look.itemIds.map((id) => closet.find((piece) => piece.id === id)?.category);
+    assert.ok(categories.includes(Category.TOP) && categories.includes(Category.BOTTOM));
+    assert.ok(categories.includes(Category.OUTERWEAR), 'cold rain needs a layer');
+  }
+  assert.ok((await analyzeWardrobeGaps(closet.filter((piece) => piece.category !== Category.SHOES)))
+    .some((gap) => gap.itemType.includes('shoes')));
+});
+
+test('color rules avoid mixing two patterns and leave out layers in the heat', () => {
+  const closet = buildSampleCloset();
+  closet.push({ ...item('plaid-bottom', Category.BOTTOM, 'Red', 'trousers'), patternType: PatternType.PLAID });
+  const patterned = new Set(closet.filter((piece) => piece.patternType !== PatternType.SOLID).map((piece) => piece.id));
+  for (const look of buildFallbackOutfits(closet, 'Travel Ready', 'Classic Professional', 'hot sun')) {
+    assert.ok(look.itemIds.filter((id) => patterned.has(id)).length < 2);
+    assert.ok(!look.itemIds.some((id) => closet.find((piece) => piece.id === id)?.category === Category.OUTERWEAR));
+  }
 });

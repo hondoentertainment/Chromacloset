@@ -45,11 +45,25 @@ export const loadPersistedClosetState = (): PersistedClosetState => {
   };
 };
 
-export const savePersistedClosetState = (state: PersistedClosetState) => {
-  if (!canUseStorage()) return;
+/** Scan history only needs each item's details; the picture is kept once, on the item itself. */
+const withoutPictures = (scans: ScanResult[]): ScanResult[] =>
+  scans.map((scan) => ({ ...scan, items: scan.items.map((item) => ({ ...item, imageUrl: '' })) }));
 
+/** Returns false when the browser refuses to save, usually because its storage is full. */
+const trySave = (save: () => void): boolean => {
+  if (!canUseStorage()) return true;
+  try {
+    save();
+    return true;
+  } catch (error) {
+    console.error('Saving failed:', error instanceof Error ? error.name : error);
+    return false;
+  }
+};
+
+export const savePersistedClosetState = (state: PersistedClosetState): boolean => trySave(() => {
   localStorage.setItem(STORAGE_KEYS.items, JSON.stringify(state.items));
-  localStorage.setItem(STORAGE_KEYS.scans, JSON.stringify(state.scans));
+  localStorage.setItem(STORAGE_KEYS.scans, JSON.stringify(withoutPictures(state.scans)));
   localStorage.setItem(STORAGE_KEYS.totalScannedCount, String(state.totalScannedCount));
 
   if (state.closetIcon) {
@@ -57,7 +71,7 @@ export const savePersistedClosetState = (state: PersistedClosetState) => {
   } else {
     localStorage.removeItem(STORAGE_KEYS.closetIcon);
   }
-};
+});
 
 export const loadSavedOutfits = (): OutfitRecommendation[] => {
   if (!canUseStorage()) return [];
@@ -65,10 +79,8 @@ export const loadSavedOutfits = (): OutfitRecommendation[] => {
   return Array.isArray(parsed) ? parsed : [];
 };
 
-export const saveSavedOutfits = (savedOutfits: OutfitRecommendation[]) => {
-  if (!canUseStorage()) return;
-  localStorage.setItem(STORAGE_KEYS.savedOutfits, JSON.stringify(savedOutfits));
-};
+export const saveSavedOutfits = (savedOutfits: OutfitRecommendation[]): boolean =>
+  trySave(() => localStorage.setItem(STORAGE_KEYS.savedOutfits, JSON.stringify(savedOutfits)));
 
 export const clearClosetStorage = () => {
   if (!canUseStorage()) return;

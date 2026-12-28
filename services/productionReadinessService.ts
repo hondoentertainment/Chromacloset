@@ -65,6 +65,8 @@ export const detectDuplicateCandidates = (items: WardrobeItem[]): DuplicateCandi
   return duplicates;
 };
 
+const OPEN_DAY = 'Nothing planned';
+
 export const buildWeeklyPlannerPreview = (savedOutfits: OutfitRecommendation[]): WeeklyPlanEntry[] => {
   const labels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
   const ranked = [...savedOutfits].sort((a, b) => {
@@ -83,8 +85,8 @@ export const buildWeeklyPlannerPreview = (savedOutfits: OutfitRecommendation[]):
         }
       : {
           dayLabel,
-          title: 'Planner slot open',
-          note: 'Generate or save more outfits to auto-fill this day.',
+          title: OPEN_DAY,
+          note: 'Save more looks to fill this day.',
         };
   });
 };
@@ -101,11 +103,11 @@ export const prioritizeClosetGaps = (items: WardrobeItem[]): WardrobeGap[] => {
   const leastFamily = Object.entries(familyCounts).sort((a, b) => a[1] - b[1])[0]?.[0] || 'Neutral';
 
   const priorities: Array<{ category: Category; threshold: number; itemType: string }> = [
-    { category: Category.TOP, threshold: 3, itemType: 'versatile top' },
-    { category: Category.BOTTOM, threshold: 3, itemType: 'grounding bottom' },
-    { category: Category.SHOES, threshold: 2, itemType: 'everyday shoe' },
-    { category: Category.OUTERWEAR, threshold: 2, itemType: 'lightweight layer' },
-    { category: Category.ACCESSORIES, threshold: 2, itemType: 'finishing accessory' },
+    { category: Category.TOP, threshold: 3, itemType: 'top' },
+    { category: Category.BOTTOM, threshold: 3, itemType: 'bottom' },
+    { category: Category.SHOES, threshold: 2, itemType: 'pair of everyday shoes' },
+    { category: Category.OUTERWEAR, threshold: 2, itemType: 'light layer' },
+    { category: Category.ACCESSORIES, threshold: 2, itemType: 'accessory' },
   ];
 
   return priorities.map(({ category, threshold, itemType }) => {
@@ -115,8 +117,8 @@ export const prioritizeClosetGaps = (items: WardrobeItem[]): WardrobeGap[] => {
       itemType,
       suggestedColor: leastFamily,
       reasoning: deficit > 0
-        ? `Only ${count} ${category} items detected. Adding a ${leastFamily.toLowerCase()} ${itemType} unlocks more outfit combinations.`
-        : `${category} coverage is healthy, but a ${leastFamily.toLowerCase()} ${itemType} would still diversify the closet.`,
+        ? `You have ${count} in ${category}. One more in ${leastFamily.toLowerCase()}, your rarest color, makes new combinations.`
+        : `You have enough in ${category}, though something ${leastFamily.toLowerCase()} would add variety.`,
       priority: (deficit >= 2 ? 'high' : deficit === 1 ? 'medium' : 'low') as WardrobeGap['priority'],
     };
   }).sort((a, b) => ({ high: 3, medium: 2, low: 1 }[b.priority] - { high: 3, medium: 2, low: 1 }[a.priority]));
@@ -157,8 +159,8 @@ export const buildProductionReadinessSnapshot = (
       id: 'planner',
       title: 'Planner Agent',
       phase: 'Phase B',
-      status: weeklyPlan.some((entry) => entry.title !== 'Planner slot open') ? 'ready' : 'building',
-      headline: `${weeklyPlan.filter((entry) => entry.title !== 'Planner slot open').length}/5 weekly slots filled`,
+      status: weeklyPlan.some((entry) => entry.title !== OPEN_DAY) ? 'ready' : 'building',
+      headline: `${weeklyPlan.filter((entry) => entry.title !== OPEN_DAY).length}/5 weekly slots filled`,
       detail: 'Turns saved looks into a habit-forming weekly planning preview.',
       testingNote: 'Planner generation is validated against deterministic fixture inputs.',
     },

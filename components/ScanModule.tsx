@@ -1,12 +1,16 @@
 
 import React, { useState, useRef, useEffect } from 'react';
-import { analyzeClosetImage, processQRCode } from '../services/geminiService';
-import { WardrobeItem, Category, PatternType, BoundingBox } from '../types';
+import { analyzeClosetImage, processQRCode, type DetectedItem } from '../services/geminiService';
+import { isAiAvailable } from '../services/aiClient';
+import { describeColor } from '../services/colorService';
+import { makeThumbnail, readPhotoColor, resizePhoto } from '../services/photoService';
+import { WardrobeItem, Category, PatternType } from '../types';
 import { trackEvent } from '../services/analyticsService';
 import { applyEditToItem, applyFieldToSimilarItems, buildScanReviewSummary, createBaselineItems, isEditableScanField, resetItemToBaseline as resetScanItemToBaseline, sortScanReviewItems } from '../services/scanReviewService.js';
 import { getScanFailureMessage, type ScanFailureReason } from '../services/errorTelemetryService';
 
 export type ScanMode = 'cloth' | 'qr';
+type EntryMode = ScanMode | 'manual';
 
 export interface ScanTelemetry {
   source: 'upload' | 'live';
@@ -19,13 +23,26 @@ interface ScanModuleProps {
 }
 
 export const ScanModule: React.FC<ScanModuleProps> = ({ onScanComplete }) => {
-  const [mode, setMode] = useState<ScanMode>('cloth');
+  const [entryMode, setEntryMode] = useState<EntryMode>('manual');
+  const mode: ScanMode = entryMode === 'qr' ? 'qr' : 'cloth';
+  const [aiAvailable, setAiAvailable] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void isAiAvailable().then((available) => {
+      if (!active || !available) return;
+      setAiAvailable(true);
+      setEntryMode('cloth');
+    });
+    return () => { active = false; };
+  }, []);
   const [isProcessing, setIsProcessing] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [detectedItems, setDetectedItems] = useState<WardrobeItem[] | null>(null);
   const [hoveredItemId, setHoveredItemId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const streamRef = useRef<MediaStream | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const reviewContainerRef = useRef<HTMLDivElement>(null);
   const [lastScanTelemetry, setLastScanTelemetry] = useState<ScanTelemetry | null>(null);
@@ -42,51 +59,68 @@ export const ScanModule: React.FC<ScanModuleProps> = ({ onScanComplete }) => {
     setScanErrorSource(source);
   };
 
-  const mapScanResultToItem = (res: any, index: number, imageUrl: string): WardrobeItem => ({
-    id: `item-${Date.now()}-${index}`,
-    category: (res.category as Category) || Category.TOP,
-    subcategory: res.subcategory || 'unknown',
-    brand: res.brand || 'Unknown',
+  const toItem = async (result: DetectedItem, index: number, photo: string): Promise<WardrobeItem> => {
+    const hex = /^#[0-9a-f]{6}$/i.test(result.dominantColorHex ?? '') ? result.dominantColorHex! : '#808080';
+    const [ymin, xmin, ymax, xmax] = result.box_2d ?? [];
+    const box = [ymin, xmin, ymax, xmax].every((n) => typeof n === 'number') ? { ymin, xmin, ymax, xmax } : undefined;
+    return {
+      id: `item-${Date.now()}-${index}`,
+      category: Object.values(Category).includes(result.category as Category) ? result.category! : Category.TOP,
+      subcategory: result.subcategory || '',
+      brand: result.brand || 'Unknown',
+      imageUrl: await makeThumbnail(photo, box),
+      dominantColorHex: hex,
+      paletteHex: [hex],
+      colorFamily: result.colorFamily || describeColor(hex).colorFamily,
+      colorName: result.colorName || describeColor(hex).colorName,
+      patternType: Object.values(PatternType).includes(result.patternType as PatternType) ? result.patternType! : PatternType.SOLID,
+      confidence: typeof result.confidence === 'number' ? result.confidence : 0.5,
+      createdAt: Date.now(),
+      box,
+    };
+  };
+
+  const startReview = (items: WardrobeItem[], telemetry: ScanTelemetry | null) => {
+    setDetectedItems(items);
+    setBaselineItems(createBaselineItems(items));
+    setLastScanTelemetry(telemetry);
+    setScanError(null);
+  };
+
+  const buildManualItem = (hex: string, imageUrl: string): WardrobeItem => ({
+    id: `item-${Date.now()}`,
+    category: Category.TOP,
+    subcategory: '',
+    brand: 'Unknown',
     imageUrl,
-    dominantColorHex: res.dominantColorHex || '#000000',
-    paletteHex: [res.dominantColorHex || '#000000'],
-    colorFamily: res.colorFamily || 'Neutral',
-    colorName: res.colorName || 'Unknown',
-    patternType: (res.patternType as PatternType) || PatternType.SOLID,
-    confidence: res.confidence || 0.8,
+    dominantColorHex: hex,
+    paletteHex: [hex],
+    ...describeColor(hex),
+    patternType: PatternType.SOLID,
+    confidence: 1,
     createdAt: Date.now(),
-    box: res.box_2d ? {
-      ymin: res.box_2d[0],
-      xmin: res.box_2d[1],
-      ymax: res.box_2d[2],
-      xmax: res.box_2d[3]
-    } : undefined
   });
 
-  const resizeImage = (file: File): Promise<string> => {
-    return new Promise((resolve) => {
-      const reader = new FileReader();
-      reader.readAsDataURL(file);
-      reader.onload = (event) => {
-        const img = new Image();
-        img.src = event.target?.result as string;
-        img.onload = () => {
-          const canvas = document.createElement('canvas');
-          const MAX_SIZE = 1200; // Increased for better spatial detail
-          let width = img.width;
-          let height = img.height;
-          if (width > height) {
-            if (width > MAX_SIZE) { height *= MAX_SIZE / width; width = MAX_SIZE; }
-          } else {
-            if (height > MAX_SIZE) { width *= MAX_SIZE / height; height = MAX_SIZE; }
-          }
-          canvas.width = width;
-          canvas.height = height;
-          canvas.getContext('2d')?.drawImage(img, 0, 0, width, height);
-          resolve(canvas.toDataURL('image/jpeg', 0.85));
-        };
-      };
-    });
+  const analyzePhoto = async (photo: string, source: 'upload' | 'live') => {
+    const startTs = Date.now();
+    trackEvent('scan_started', { source, mode });
+    setIsProcessing(true);
+    setPreviewUrl(photo);
+    try {
+      const tag = mode === 'qr' ? await processQRCode(photo) : null;
+      const results = mode === 'qr' ? (tag ? [{ ...tag, box_2d: undefined, confidence: 1 }] : []) : await analyzeClosetImage(photo);
+      if (results.length === 0) {
+        reportScanFailure(source, 'empty_result');
+        setDetectedItems(null);
+        return;
+      }
+      const items = await Promise.all(results.map((result, index) => toItem(result, index, photo)));
+      startReview(items, { source, mode, latencyMs: Date.now() - startTs });
+    } catch {
+      reportScanFailure(source, 'processing_error');
+    } finally {
+      setIsProcessing(false);
+    }
   };
 
   useEffect(() => {
@@ -96,7 +130,7 @@ export const ScanModule: React.FC<ScanModuleProps> = ({ onScanComplete }) => {
     }
 
     const timeoutId = window.setTimeout(() => {
-      setProcessingHint('Still analyzing. Gemini is taking longer than usual — hang tight or retry if this stalls.');
+      setProcessingHint('This is taking longer than usual.');
     }, 6000);
 
     return () => window.clearTimeout(timeoutId);
@@ -105,10 +139,13 @@ export const ScanModule: React.FC<ScanModuleProps> = ({ onScanComplete }) => {
   const startCamera = async () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        videoRef.current.play();
+      if (!videoRef.current) {
+        stream.getTracks().forEach(track => track.stop()); // left the screen while being asked
+        return;
       }
+      streamRef.current = stream;
+      videoRef.current.srcObject = stream;
+      void videoRef.current.play();
     } catch (err) {
       console.error("Camera access denied", err);
       reportScanFailure('live', 'capture_error');
@@ -116,12 +153,13 @@ export const ScanModule: React.FC<ScanModuleProps> = ({ onScanComplete }) => {
   };
 
   const stopCamera = () => {
-    if (videoRef.current && videoRef.current.srcObject) {
-      const tracks = (videoRef.current.srcObject as MediaStream).getTracks();
-      tracks.forEach(track => track.stop());
-      videoRef.current.srcObject = null;
-    }
+    streamRef.current?.getTracks().forEach(track => track.stop());
+    streamRef.current = null;
+    if (videoRef.current) videoRef.current.srcObject = null;
   };
+
+  // Turns the camera off when leaving the screen.
+  useEffect(() => stopCamera, []);
 
   const captureFrame = (): string | null => {
     if (videoRef.current && canvasRef.current) {
@@ -138,116 +176,30 @@ export const ScanModule: React.FC<ScanModuleProps> = ({ onScanComplete }) => {
 
   const handleFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
+    event.target.value = ''; // lets the same photo be chosen again
     if (!file) return;
-    const startTs = Date.now();
-    trackEvent('scan_started', { source: 'upload', mode });
-    setIsProcessing(true);
     try {
-      const base64 = await resizeImage(file);
-      setPreviewUrl(base64);
-      
-      if (mode === 'cloth') {
-        const results = await analyzeClosetImage(base64);
-        if (!results.length) {
-          reportScanFailure('upload', 'empty_result');
-          setDetectedItems(null);
-          return;
-        }
-        const items: WardrobeItem[] = results.map((res: any, index: number) => mapScanResultToItem(res, index, base64));
-        setDetectedItems(items);
-        setBaselineItems(createBaselineItems(items));
-        setLastScanTelemetry({ source: 'upload', mode, latencyMs: Date.now() - startTs });
-        setScanError(null);
-      } else {
-        const res = await processQRCode(base64);
-        if (!res) {
-          reportScanFailure('upload', 'empty_result');
-          setDetectedItems(null);
-          return;
-        }
-        const item: WardrobeItem = {
-          id: `qr-${Date.now()}`,
-          category: (res.category as Category) || Category.TOP,
-          subcategory: res.subcategory || 'qr-item',
-          brand: res.brand || 'Digital Tag',
-          imageUrl: base64,
-          dominantColorHex: res.dominantColorHex || '#000000',
-          paletteHex: [res.dominantColorHex || '#000000'],
-          colorFamily: res.colorFamily || 'Neutral',
-          colorName: res.colorName || 'Unknown',
-          patternType: (res.patternType as PatternType) || PatternType.SOLID,
-          confidence: 1.0,
-          createdAt: Date.now(),
-        };
-        setDetectedItems([item]);
-        setBaselineItems(createBaselineItems([item]));
-        setLastScanTelemetry({ source: 'upload', mode, latencyMs: Date.now() - startTs });
-        setScanError(null);
+      const photo = await resizePhoto(file);
+      if (entryMode !== 'manual') {
+        await analyzePhoto(photo, 'upload');
+        return;
       }
-    } catch (error) {
-      reportScanFailure('upload', 'processing_error');
-    } finally {
-      setIsProcessing(false);
+      const [hex, thumbnail] = await Promise.all([readPhotoColor(photo), makeThumbnail(photo)]);
+      setPreviewUrl(photo);
+      startReview([buildManualItem(hex, thumbnail)], null);
+    } catch {
+      reportScanFailure('upload', 'capture_error');
     }
   };
 
   const handleLiveScan = async () => {
-    const base64 = captureFrame();
-    if (!base64) {
+    const photo = captureFrame();
+    if (!photo) {
       reportScanFailure('live', 'capture_error');
       return;
     }
-    const startTs = Date.now();
-    trackEvent('scan_started', { source: 'live', mode });
-    
-    setIsProcessing(true);
-    setPreviewUrl(base64);
     stopCamera();
-
-    try {
-      if (mode === 'qr') {
-        const res = await processQRCode(base64);
-        if (!res) {
-          reportScanFailure('live', 'empty_result');
-          setDetectedItems(null);
-          return;
-        }
-        const item: WardrobeItem = {
-          id: `qr-${Date.now()}`,
-          category: (res.category as Category) || Category.TOP,
-          subcategory: res.subcategory || 'qr-item',
-          brand: res.brand || 'Digital Tag',
-          imageUrl: base64,
-          dominantColorHex: res.dominantColorHex || '#000000',
-          paletteHex: [res.dominantColorHex || '#000000'],
-          colorFamily: res.colorFamily || 'Neutral',
-          colorName: res.colorName || 'Unknown',
-          patternType: (res.patternType as PatternType) || PatternType.SOLID,
-          confidence: 1.0,
-          createdAt: Date.now(),
-        };
-        setDetectedItems([item]);
-        setBaselineItems(createBaselineItems([item]));
-        setLastScanTelemetry({ source: 'live', mode, latencyMs: Date.now() - startTs });
-        setScanError(null);
-      } else {
-        const results = await analyzeClosetImage(base64);
-        if (!results.length) {
-          reportScanFailure('live', 'empty_result');
-          setDetectedItems(null);
-          return;
-        }
-        const items: WardrobeItem[] = results.map((res: any, index: number) => mapScanResultToItem(res, index, base64));
-        setDetectedItems(items);
-        setBaselineItems(createBaselineItems(items));
-        setLastScanTelemetry({ source: 'live', mode, latencyMs: Date.now() - startTs });
-        setScanError(null);
-      }
-    } catch (error) {
-      reportScanFailure('live', 'processing_error');
-    } finally {
-      setIsProcessing(false);
-    }
+    await analyzePhoto(photo, 'live');
   };
 
   const confirmSave = () => {
@@ -269,7 +221,7 @@ export const ScanModule: React.FC<ScanModuleProps> = ({ onScanComplete }) => {
   };
 
   const discardScan = () => {
-    if (confirm("Discard this scan?")) {
+    if (entryMode === 'manual' || confirm("Discard this scan?")) {
       setDetectedItems(null);
       setPreviewUrl(null);
       setLastScanTelemetry(null);
@@ -302,6 +254,16 @@ export const ScanModule: React.FC<ScanModuleProps> = ({ onScanComplete }) => {
     }) : prev);
   };
 
+
+  const changeColor = (id: string, hex: string) => {
+    setDetectedItems(prev => prev ? prev.map(item => item.id === id
+      ? { ...item, dominantColorHex: hex, paletteHex: [hex], ...describeColor(hex), isEdited: true }
+      : item) : prev);
+  };
+
+  const changeBrand = (id: string, brand: string) => {
+    setDetectedItems(prev => prev ? prev.map(item => item.id === id ? { ...item, brand: brand || 'Unknown' } : item) : prev);
+  };
 
   const applyFieldToSimilar = <K extends keyof WardrobeItem>(id: string, field: K, value: WardrobeItem[K]) => {
     if (!detectedItems || !isEditableScanField(field)) return;
@@ -349,34 +311,40 @@ export const ScanModule: React.FC<ScanModuleProps> = ({ onScanComplete }) => {
       <div className="max-w-6xl mx-auto py-12 px-4 space-y-8 animate-in fade-in zoom-in-95 duration-500">
         <div className="flex flex-col md:flex-row justify-between items-end gap-4">
           <div>
-            <h2 className="text-3xl font-black text-slate-900 tracking-tight">Review Intel</h2>
-            <p className="text-slate-500">
-              {mode === 'qr' ? 'Verified item from digital tag.' : `Gemini detected ${detectedItems.length} items in space.`}
-              {' '}Low-confidence and incomplete items are prioritized first.
+            <h2 className="text-3xl font-bold text-white tracking-tight">Check before adding</h2>
+            <p className="text-slate-300">
+              {entryMode === 'manual'
+                ? 'Fill in the type and correct the color if needed.'
+                : `Found ${detectedItems.length} ${detectedItems.length === 1 ? 'item' : 'items'}. The ones that need a look come first.`}
             </p>
           </div>
           <div className="flex gap-3 w-full md:w-auto">
-            <button onClick={discardScan} className="flex-1 md:flex-none px-6 py-3 border border-slate-200 rounded-xl text-sm font-bold text-slate-500 hover:bg-slate-50">
-              Discard All
+            <button onClick={discardScan} className="flex-1 md:flex-none px-6 py-3 border border-white/20 rounded-xl text-sm font-bold text-slate-200 hover:bg-white/10">
+              Discard
             </button>
 
+            {entryMode !== 'manual' && (
             <button
               onClick={() => setShowAdvancedEdits(v => !v)}
-              className="flex-1 md:flex-none px-6 py-3 border border-slate-200 rounded-xl text-sm font-bold text-slate-600 hover:bg-slate-50"
+              className="flex-1 md:flex-none px-6 py-3 border border-white/20 rounded-xl text-sm font-bold text-slate-200 hover:bg-white/10"
             >
-              {showAdvancedEdits ? 'Hide Edit Controls' : 'Show Edit Controls'}
+              {showAdvancedEdits ? 'Hide details' : 'Edit details'}
             </button>
+            )}
 
-            <button onClick={confirmSave} className="flex-1 md:flex-none px-10 py-3 bg-indigo-600 text-white rounded-xl text-sm font-bold shadow-lg shadow-indigo-100 hover:bg-indigo-700">
-              Add {detectedItems.length} to Closet
+            <button onClick={confirmSave} className="flex-1 md:flex-none px-10 py-3 bg-indigo-600 text-white rounded-xl text-sm font-bold hover:bg-indigo-700">
+              Add {detectedItems.length} to closet
             </button>
           </div>
         </div>
 
+        {scanError && <p role="alert" className="rounded-xl border border-rose-300/40 bg-rose-500/15 px-4 py-3 text-sm text-rose-100">{scanError}</p>}
+
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-          {/* Spatial Review Panel */}
-          <div className="lg:col-span-7 bg-black rounded-[3rem] overflow-hidden shadow-2xl relative aspect-[4/3] group">
-            {previewUrl && <img src={previewUrl} className="w-full h-full object-cover opacity-90 transition-opacity group-hover:opacity-100" alt="Spatial Analysis" />}
+          {/* Photo */}
+          {previewUrl && (
+          <div className="lg:col-span-7 self-start bg-black rounded-3xl overflow-hidden shadow-2xl relative group">
+            {previewUrl && <img src={previewUrl} className="block w-full" alt="Your photo" />}
             
             <svg className="absolute inset-0 w-full h-full pointer-events-none" viewBox="0 0 1000 1000" preserveAspectRatio="none">
               {detectedItems.map(item => {
@@ -417,12 +385,14 @@ export const ScanModule: React.FC<ScanModuleProps> = ({ onScanComplete }) => {
             </svg>
           </div>
 
-          {/* Item List Panel */}
-          <div className="lg:col-span-5 space-y-4 max-h-[70vh] overflow-y-auto pr-2" ref={reviewContainerRef}>
-            {reviewSummary && (
+          )}
+
+          {/* Items */}
+          <div className={`${previewUrl ? 'lg:col-span-5' : 'lg:col-span-12'} space-y-4 max-h-[70vh] overflow-y-auto pr-2`} ref={reviewContainerRef}>
+            {reviewSummary && entryMode !== 'manual' && (
               <div className="rounded-2xl border border-amber-200 bg-amber-50/80 p-4">
                 <div className="flex flex-wrap items-center gap-2 text-[11px] font-black uppercase tracking-[0.18em] text-amber-700">
-                  <span>Review Queue</span>
+                  <span>To check</span>
                   <span className="rounded-full bg-white px-2 py-1 text-[10px] text-amber-700 shadow-sm">
                     Avg confidence {reviewSummary.averageConfidence}%
                   </span>
@@ -430,15 +400,15 @@ export const ScanModule: React.FC<ScanModuleProps> = ({ onScanComplete }) => {
                 <div className="mt-3 grid grid-cols-3 gap-2 text-xs text-slate-700">
                   <div className="rounded-xl bg-white px-3 py-2">
                     <p className="font-bold text-slate-900">{reviewSummary.lowConfidenceCount}</p>
-                    <p className="text-[11px] text-slate-500">Need confidence review</p>
+                    <p className="text-[11px] text-slate-500">Unsure</p>
                   </div>
                   <div className="rounded-xl bg-white px-3 py-2">
                     <p className="font-bold text-slate-900">{reviewSummary.missingCoreMetadataCount}</p>
-                    <p className="text-[11px] text-slate-500">Missing core fields</p>
+                    <p className="text-[11px] text-slate-500">Missing details</p>
                   </div>
                   <div className="rounded-xl bg-white px-3 py-2">
                     <p className="font-bold text-slate-900">{reviewSummary.editedCount}</p>
-                    <p className="text-[11px] text-slate-500">Already corrected</p>
+                    <p className="text-[11px] text-slate-500">Corrected</p>
                   </div>
                 </div>
               </div>
@@ -462,10 +432,10 @@ export const ScanModule: React.FC<ScanModuleProps> = ({ onScanComplete }) => {
 
                   <div className="flex-1 min-w-0">
                     <p className="text-[10px] font-black text-indigo-500 uppercase tracking-widest leading-none mb-1">{item.category}</p>
-                    <h4 className="font-bold text-slate-900 truncate capitalize">{item.colorName} {item.subcategory}</h4>
+                    <h4 className="font-bold text-slate-900 truncate capitalize">{item.colorName} {item.subcategory || 'item'}</h4>
                     <div className="flex items-center gap-2">
-                      <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">{item.brand}</span>
-                      {index === 0 && (item.confidence < 0.8 || !item.subcategory.trim() || !item.colorName.trim()) && (
+                      {item.brand !== 'Unknown' && <span className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">{item.brand}</span>}
+                      {entryMode !== 'manual' && index === 0 && (item.confidence < 0.8 || !item.subcategory.trim() || !item.colorName.trim()) && (
                         <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700 font-bold">Review first</span>
                       )}
                       {item.confidence < 0.8 && (
@@ -489,6 +459,7 @@ export const ScanModule: React.FC<ScanModuleProps> = ({ onScanComplete }) => {
                     onClick={() => deleteSingleItem(item.id)}
                     className="p-1 text-slate-300 hover:text-red-500 transition-colors"
                     title="Remove item"
+                    aria-label="Remove item"
                   >
                     <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
                   </button>
@@ -508,12 +479,14 @@ export const ScanModule: React.FC<ScanModuleProps> = ({ onScanComplete }) => {
                         <option key={category} value={category}>{category}</option>
                       ))}
                     </select>
+                    {detectedItems.length > 1 && (
                     <button
                       onClick={() => applyFieldToSimilar(item.id, 'category', item.category)}
                       className="mt-1 text-[9px] text-indigo-500 font-bold hover:underline text-left"
                     >
                       Apply to similar
                     </button>
+                    )}
                   </label>
 
                   <label className="text-[10px] font-bold text-slate-500 flex flex-col gap-1">
@@ -527,46 +500,74 @@ export const ScanModule: React.FC<ScanModuleProps> = ({ onScanComplete }) => {
                         <option key={pattern} value={pattern}>{pattern}</option>
                       ))}
                     </select>
+                    {detectedItems.length > 1 && (
                     <button
                       onClick={() => applyFieldToSimilar(item.id, 'patternType', item.patternType)}
                       className="mt-1 text-[9px] text-indigo-500 font-bold hover:underline text-left"
                     >
                       Apply to similar
                     </button>
+                    )}
                   </label>
 
                   <label className="text-[10px] font-bold text-slate-500 flex flex-col gap-1 col-span-2">
-                    Subcategory
+                    Type
                     <input
+                      placeholder="e.g. oxford shirt"
+                      autoFocus={entryMode === 'manual'}
                       value={item.subcategory}
                       onChange={(e) => updateDetectedItem(item.id, 'subcategory', e.target.value)}
                       className="px-2 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700"
                     />
+                    {detectedItems.length > 1 && (
                     <button
                       onClick={() => applyFieldToSimilar(item.id, 'subcategory', item.subcategory)}
                       className="mt-1 text-[9px] text-indigo-500 font-bold hover:underline text-left"
                     >
                       Apply to similar
                     </button>
+                    )}
                   </label>
 
                   <label className="text-[10px] font-bold text-slate-500 flex flex-col gap-1">
-                    Color Name
+                    Color
+                    <input
+                      type="color"
+                      value={item.dominantColorHex}
+                      onChange={(e) => changeColor(item.id, e.target.value)}
+                      className="h-8 w-full rounded-lg bg-slate-50 border border-slate-200"
+                    />
+                  </label>
+
+                  <label className="text-[10px] font-bold text-slate-500 flex flex-col gap-1">
+                    Brand
+                    <input
+                      value={item.brand === 'Unknown' ? '' : item.brand}
+                      placeholder="Optional"
+                      onChange={(e) => changeBrand(item.id, e.target.value)}
+                      className="px-2 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700"
+                    />
+                  </label>
+
+                  <label className="text-[10px] font-bold text-slate-500 flex flex-col gap-1">
+                    Color name
                     <input
                       value={item.colorName}
                       onChange={(e) => updateDetectedItem(item.id, 'colorName', e.target.value)}
                       className="px-2 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700"
                     />
+                    {detectedItems.length > 1 && (
                     <button
                       onClick={() => applyFieldToSimilar(item.id, 'colorName', item.colorName)}
                       className="mt-1 text-[9px] text-indigo-500 font-bold hover:underline text-left"
                     >
                       Apply to similar
                     </button>
+                    )}
                   </label>
 
                   <label className="text-[10px] font-bold text-slate-500 flex flex-col gap-1">
-                    Color Family
+                    Color family
                     <select
                       value={item.colorFamily}
                       onChange={(e) => updateDetectedItem(item.id, 'colorFamily', e.target.value)}
@@ -576,19 +577,21 @@ export const ScanModule: React.FC<ScanModuleProps> = ({ onScanComplete }) => {
                         <option key={family} value={family}>{family}</option>
                       ))}
                     </select>
+                    {detectedItems.length > 1 && (
                     <button
                       onClick={() => applyFieldToSimilar(item.id, 'colorFamily', item.colorFamily)}
                       className="mt-1 text-[9px] text-indigo-500 font-bold hover:underline text-left"
                     >
                       Apply to similar
                     </button>
+                    )}
                   </label>
                 </div>
                 )}
               </div>
             ))}
             {detectedItems.length === 0 && (
-              <div className="text-center py-12 text-slate-400 italic">No items identified. Try again?</div>
+              <div className="text-center py-12 text-slate-300">Nothing left to add.</div>
             )}
           </div>
         </div>
@@ -598,46 +601,34 @@ export const ScanModule: React.FC<ScanModuleProps> = ({ onScanComplete }) => {
 
   return (
     <div className="max-w-2xl mx-auto py-12 px-4 space-y-6">
-      <div className="rounded-[2.25rem] border border-white/10 bg-white/5 backdrop-blur-2xl p-6 text-center shadow-[0_24px_80px_rgba(15,23,42,0.28)]">
-        <div className="inline-flex items-center gap-2 rounded-full border border-indigo-400/20 bg-indigo-400/10 px-4 py-1.5 text-[10px] font-black uppercase tracking-[0.24em] text-indigo-200">
-          Scan Studio
-        </div>
-        <h1 className="mt-4 text-3xl font-black tracking-tight text-white">A premium intake flow for wardrobe capture.</h1>
-        <p className="mt-3 text-sm leading-relaxed text-slate-300">
-          Move from closet scan to polished review with spatial overlays, inline corrections, and confidence-aware prompts designed to feel more like a luxury tool than a utility form.
-        </p>
+      <div className="text-center">
+        <h1 className="text-3xl font-bold tracking-tight text-white">Add clothes</h1>
+        {!aiAvailable && (
+          <p className="mt-3 text-sm text-slate-300">Finding clothes in photos automatically is off here, so add them one at a time.</p>
+        )}
+      </div>
 
-        <div className="mt-6 grid md:grid-cols-3 gap-3 text-left">
-          {[
-            { label: 'Agent 1', title: 'Detection', desc: 'Finds garment regions and isolates likely wardrobe shapes.' },
-            { label: 'Agent 2', title: 'Classification', desc: 'Assigns category, pattern, and color naming with editable outputs.' },
-            { label: 'Agent 3', title: 'Review', desc: 'Lets you validate or override AI judgment before anything is saved.' },
-          ].map((agent) => (
-            <div key={agent.label} className="rounded-2xl border border-white/10 bg-slate-900/50 px-4 py-3">
-              <p className="text-[10px] font-black uppercase tracking-[0.22em] text-slate-400">{agent.label}</p>
-              <p className="mt-2 text-sm font-bold text-white">{agent.title}</p>
-              <p className="mt-1 text-xs leading-relaxed text-slate-400">{agent.desc}</p>
-            </div>
+      {aiAvailable && (
+        <div className="flex flex-wrap justify-center bg-slate-100 p-1 rounded-2xl w-fit mx-auto">
+          {([['cloth', 'From a photo'], ['qr', 'From a tag'], ['manual', 'By hand']] as const).map(([value, label]) => (
+            <button
+              key={value}
+              aria-pressed={entryMode === value}
+              onClick={() => {
+                setEntryMode(value);
+                setScanError(null);
+                if (value === 'qr') void startCamera();
+                else stopCamera();
+              }}
+              className={`px-5 py-2 rounded-xl text-sm font-bold transition-colors ${entryMode === value ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-600 hover:text-slate-800'}`}
+            >
+              {label}
+            </button>
           ))}
         </div>
-      </div>
+      )}
 
-      <div className="flex bg-slate-100 p-1 rounded-2xl w-fit mx-auto shadow-sm">
-        <button 
-          onClick={() => { setMode('cloth'); stopCamera(); }}
-          className={`px-6 py-2 rounded-xl text-sm font-bold transition-all ${mode === 'cloth' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
-        >
-          Cloth Analysis
-        </button>
-        <button 
-          onClick={() => { setMode('qr'); startCamera(); }}
-          className={`px-6 py-2 rounded-xl text-sm font-bold transition-all ${mode === 'qr' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
-        >
-          QR Code Scanner
-        </button>
-      </div>
-
-      <div className="bg-white rounded-[3rem] p-8 shadow-xl shadow-slate-200/50 border border-slate-100 text-center relative overflow-hidden">
+      <div className="bg-white rounded-3xl p-8 border border-slate-100 text-center relative overflow-hidden">
         <div className="mb-6">
           <div className={`w-20 h-20 rounded-full flex items-center justify-center mx-auto mb-4 transition-colors ${mode === 'qr' ? 'bg-emerald-50 text-emerald-600' : 'bg-indigo-50 text-indigo-600'}`}>
             {mode === 'cloth' ? (
@@ -651,12 +642,14 @@ export const ScanModule: React.FC<ScanModuleProps> = ({ onScanComplete }) => {
             )}
           </div>
           <h2 className="text-2xl font-bold text-slate-900 mb-2">
-            {mode === 'cloth' ? 'Spatial Analysis' : 'Scan Product Tag'}
+            {{ cloth: 'Photograph your closet', qr: 'Scan a product tag', manual: 'Add one item' }[entryMode]}
           </h2>
           <p className="text-slate-500 px-4">
-            {mode === 'cloth' 
-              ? 'Upload a photo of your closet. Gemini will detect and label every item it sees.' 
-              : 'Scan the QR code on a store tag or receipt to add verified data.'}
+            {{
+              cloth: 'Every item in the photo is found and labeled for you to check.',
+              qr: 'Scan the QR code on a store tag or receipt.',
+              manual: 'Choose a photo and the color is read from it, or start without one.',
+            }[entryMode]}
           </p>
         </div>
 
@@ -678,15 +671,14 @@ export const ScanModule: React.FC<ScanModuleProps> = ({ onScanComplete }) => {
               <div className="absolute inset-0 flex items-center justify-center">
                  <div className="bg-white/80 backdrop-blur-md px-4 py-2 rounded-full border border-white shadow-xl flex items-center gap-3">
                    <div className="w-4 h-4 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin"></div>
-                   <span className="text-xs font-bold text-slate-800 uppercase tracking-widest">Identifying region...</span>
+                   <span className="text-xs font-bold text-slate-800 uppercase tracking-widest">Looking for clothes...</span>
                  </div>
               </div>
             </div>
             <div className="space-y-2">
               <p className={`text-sm font-black animate-pulse uppercase tracking-widest ${mode === 'qr' ? 'text-emerald-600' : 'text-indigo-600'}`}>
-                {mode === 'qr' ? 'Decrypting Secure Tag...' : 'Gemini Spatial Intelligence active'}
+                {mode === 'qr' ? 'Reading the tag' : 'Finding your clothes'}
               </p>
-              <p className="text-xs text-slate-400">Mapping items in 3D space</p>
               {processingHint && (
                 <p className="text-xs text-amber-600 font-semibold">{processingHint}</p>
               )}
@@ -707,7 +699,7 @@ export const ScanModule: React.FC<ScanModuleProps> = ({ onScanComplete }) => {
                     onClick={handleLiveScan}
                     className="w-full py-3 bg-white text-slate-900 font-bold rounded-2xl shadow-xl hover:scale-[1.02] active:scale-95 transition-all"
                    >
-                     Capture & Parse Code
+                     Take picture
                    </button>
                   </div>
                 </div>
@@ -723,9 +715,20 @@ export const ScanModule: React.FC<ScanModuleProps> = ({ onScanComplete }) => {
                 }`}
               >
                 <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" /></svg>
-                Upload {mode === 'qr' ? 'Tag' : 'Closet View'}
+                {mode === 'qr' ? 'Upload a picture of the tag' : 'Choose a photo'}
               </button>
-              <input type="file" ref={fileInputRef} className="hidden" accept="image/*" onChange={handleFileUpload} />
+              {entryMode === 'manual' && (
+                <button
+                  onClick={() => {
+                    setPreviewUrl(null);
+                    startReview([buildManualItem('#1b2a49', '')], null);
+                  }}
+                  className="w-full py-4 rounded-2xl font-bold border border-slate-200 text-slate-700 hover:bg-slate-50 transition-colors"
+                >
+                  Add without a photo
+                </button>
+              )}
+              <input type="file" aria-label="Photo" ref={fileInputRef} className="hidden" accept="image/*" onChange={handleFileUpload} />
             </div>
           </div>
         )}

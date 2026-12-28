@@ -22,5 +22,3 @@ export const isDevMode = (): boolean => {
 export const isInternalToolsEnabled = (): boolean => isDevMode() || getRuntimeEnv('VITE_ENABLE_INTERNAL_TOOLS') === 'true';
 
 export const isRemoteAnalyticsEnabledFromEnv = (): boolean => getRuntimeEnv('VITE_ANALYTICS_REMOTE_ENABLED') === 'true';
-
-export const getGeminiApiKeyFromEnv = (): string => getRuntimeEnv('VITE_GEMINI_API_KEY') ?? getRuntimeEnv('API_KEY') ?? '';

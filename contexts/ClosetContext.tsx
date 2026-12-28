@@ -9,7 +9,9 @@ interface ClosetContextValue {
   closetIcon: string | null;
   savedOutfits: OutfitRecommendation[];
   addScanResult: (newItems: WardrobeItem[]) => void;
+  deleteItem: (id: string) => void;
   deleteScan: (timestamp: number) => void;
+  isStorageFull: boolean;
   resetCloset: () => void;
   setClosetIcon: React.Dispatch<React.SetStateAction<string | null>>;
   setSavedOutfits: React.Dispatch<React.SetStateAction<OutfitRecommendation[]>>;
@@ -25,13 +27,16 @@ export const ClosetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [closetIcon, setClosetIcon] = useState<string | null>(persistedState.closetIcon);
   const [savedOutfits, setSavedOutfits] = useState<OutfitRecommendation[]>(() => loadSavedOutfits());
 
+  const [isStorageFull, setIsStorageFull] = useState(false);
+
   useEffect(() => {
-    savePersistedClosetState({
+    const saved = savePersistedClosetState({
       items,
       scans,
       totalScannedCount,
       closetIcon,
     });
+    setIsStorageFull(!saved);
   }, [items, scans, totalScannedCount, closetIcon]);
 
   useEffect(() => {
@@ -53,6 +58,13 @@ export const ClosetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       };
       setScans((prev) => [newScan, ...prev].slice(0, 20));
     },
+    isStorageFull,
+    deleteItem: (id) => {
+      setItems((prev) => prev.filter((item) => item.id !== id));
+      setScans((prev) => prev
+        .map((scan) => ({ ...scan, items: scan.items.filter((item) => item.id !== id) }))
+        .filter((scan) => scan.items.length > 0));
+    },
     deleteScan: (timestamp) => {
       setScans((prevScans) => {
         const scanToDelete = prevScans.find((scan) => scan.timestamp === timestamp);
@@ -73,7 +85,7 @@ export const ClosetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     },
     setClosetIcon,
     setSavedOutfits,
-  }), [items, scans, totalScannedCount, closetIcon, savedOutfits]);
+  }), [items, scans, totalScannedCount, closetIcon, savedOutfits, isStorageFull]);
 
   return <ClosetContext.Provider value={value}>{children}</ClosetContext.Provider>;
 };

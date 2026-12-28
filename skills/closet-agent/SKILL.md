@@ -51,7 +51,7 @@ Run the smallest useful set, usually:
 - `npm run typecheck`
 - `npm run build`
 
-For flow-specific changes, also consult `QA_SMOKE_CHECKLIST.md`.
+For flow-specific changes, also consult `docs/QA_SMOKE_CHECKLIST.md`.
 
 ## Output expectations
 

@@ -98,3 +98,17 @@ test('clearClosetStorage removes closet keys without assuming full localStorage.
   assert.equal(localStorageMock.getItem(STORAGE_KEYS.savedOutfits), null);
   assert.equal(localStorageMock.getItem('chromacloset_analytics_events'), 'preserve-me');
 });
+
+test('scan history does not store a second copy of each picture', () => {
+  savePersistedClosetState({ items: [item], scans: [{ items: [item], timestamp: 1 }], totalScannedCount: 1, closetIcon: null });
+  const state = loadPersistedClosetState();
+  assert.equal(state.items[0].imageUrl, 'image');
+  assert.equal(state.scans[0].items[0].imageUrl, '');
+});
+
+test('a full browser store is reported instead of crashing the app', (t) => {
+  t.mock.method(console, 'error', () => {});
+  t.mock.method(localStorageMock, 'setItem', () => { throw new Error('QuotaExceededError'); });
+  assert.equal(savePersistedClosetState({ items: [item], scans: [], totalScannedCount: 1, closetIcon: null }), false);
+  assert.equal(saveSavedOutfits([outfit]), false);
+});

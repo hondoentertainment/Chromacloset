@@ -1,4 +1,4 @@
-import { type AgentMode, type StylePersona, type WardrobeItem } from '../types.js';
+import type { AgentMode, StylePersona } from '../types.js';
 
 export const AI_RUNTIME_PROFILE = {
   scanAnalysis: {
@@ -34,18 +34,18 @@ export const AI_RUNTIME_PROFILE = {
 
 export const AGENT_MODE_CONFIG: Record<AgentMode, { title: string; description: string; instructions: string }> = {
   Precision: {
-    title: 'Precision Agent',
-    description: 'Optimizes for practicality, compatibility, and low-risk outfit confidence.',
+    title: 'Practical',
+    description: 'Safe combinations that are easy to wear.',
     instructions: 'Prioritize practicality, item compatibility, and low-risk combinations. Favor clarity over novelty.',
   },
   Balanced: {
-    title: 'Balanced Agent',
-    description: 'Blends polish, versatility, and tasteful creativity for everyday performance.',
+    title: 'Balanced',
+    description: 'A mix of reliable and more interesting pairings.',
     instructions: 'Balance creativity, practicality, and wardrobe reuse. Keep combinations versatile and polished.',
   },
   Editorial: {
-    title: 'Editorial Agent',
-    description: 'Pushes stronger contrasts, bolder layering, and more fashion-forward looks.',
+    title: 'Bold',
+    description: 'Stronger contrast and more layers.',
     instructions: 'Push toward fashion-forward styling, stronger contrast, and statement layering while staying wearable.',
   },
 };
@@ -81,9 +81,8 @@ Prefer weather-appropriate layering when weather is provided.
 Return a JSON array. Each outfit must include a "stylistTip" that references color theory or styling principles.`;
 };
 
-export const buildStylingChatSystemInstruction = (items: WardrobeItem[], persona: StylePersona, agentMode: AgentMode) => {
-  const itemManifest = items.map((item) => `${item.colorName} ${item.subcategory}`).join(', ');
-  return `You are the Chromacloset Style Concierge. The user has these items: ${itemManifest}.
+export const buildStylingChatSystemInstruction = (items: string[], persona: StylePersona, agentMode: AgentMode) => {
+  return `You are the Chromacloset Style Concierge. The user has these items: ${items.join(', ')}.
 Their style persona is ${persona}. The active styling agent mode is ${agentMode}: ${AGENT_MODE_CONFIG[agentMode].instructions}
 Help them with specific styling questions, outfit advice, and mixing colors.
 Be encouraging, sophisticated, and concise. Always suggest specific items from their inventory when possible.`;
@@ -91,3 +90,9 @@ Be encouraging, sophisticated, and concise. Always suggest specific items from t
 
 export const buildWardrobeGapPrompt = (itemManifest: Array<{ category: string; type: string; color: string; family: string }>) =>
   `Closet data: ${JSON.stringify(itemManifest)}. Identify 3 missing versatile basics that would enhance this specific collection.`;
+
+export const buildShoppingPrompt = (color: string, itemType: string) =>
+  `Find shopping recommendations for a ${color} ${itemType}. Focus on brands like Everlane, Uniqlo, or high-quality basics.`;
+
+export const buildBrandIconPrompt = (vibe: string, colors: string) =>
+  `A ${vibe} icon for a digital wardrobe app called Chromacloset: a stylized open closet with neatly arranged clothes on a rack, showing ${colors}. Vector art, clean lines, white background.`;

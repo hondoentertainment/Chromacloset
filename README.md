@@ -1,48 +1,50 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
-</div>
+# Chromacloset
 
-# Run and deploy Chromacloset
+Keep a list of your clothes by color and get outfits from what you already own.
 
-This contains everything you need to run your app locally.
+Your closet is saved in your browser (localStorage). There is no account and no database, so it stays on one device.
 
-View your app in AI Studio: https://ai.studio/apps/drive/1QM8jKwMdH1TzMK1hJ8E1H2BnjfPL0gyB
+## What it does
 
-## Run Locally
+- **Add clothes** by hand or from a photo. The main color is read from the photo in the browser and given an everyday name such as Navy or Olive
+- **Colors**: browse your closet by color
+- **Outfits**: pick a style, an occasion and the weather. Looks are built from color and category rules, and get better as you rate them
+- **Home**: totals, how evenly your colors and categories are spread, possible duplicates, a week of saved looks, and what to buy next
+- **Sample closet** to try it without adding anything
 
-**Prerequisites:**  Node.js
+### With a Gemini key
 
+These need `GEMINI_API_KEY` on the server, and stay hidden without it: finding every item in one closet photo, reading product tags, AI-written outfits and gaps, the stylist chat, shopping search, and the closet icon. Photos and item names you use with them are sent to Google.
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+## Run it
+
+Needs Node.js 22.
+
+```bash
+npm install
+npm run dev          # http://localhost:3000
+```
+
+| Command | What it does |
+| --- | --- |
+| `npm test` | Unit tests, including the AI endpoint |
+| `npm run typecheck` | TypeScript check |
+| `npm run build` | Production build in `dist/` |
+| `npm run check:build` | Checks that the build contains the app and no key |
+
+GitHub Actions runs all four on every pull request.
 
 ## Deploy to Vercel
 
-This repo now includes a root [`vercel.json`](./vercel.json) configured for a Vite production build:
+Import the repository; `vercel.json` has the settings. Add `GEMINI_API_KEY` to turn on the AI features, which `api/ai.ts` serves.
 
-1. Import the repo into Vercel.
-2. Set the `GEMINI_API_KEY` environment variable in the Vercel project.
-3. Optionally set `VITE_ANALYTICS_REMOTE_ENABLED` and `VITE_ANALYTICS_REMOTE_ENDPOINT` if you want remote analytics dual-write in production.
-4. Deploy with the default build settings from `vercel.json` (`npm install` → `npm run build` → `dist` output).
+The endpoint only answers the app itself and limits each visitor to 30 requests in 10 minutes per server instance. Set a quota on the key as well if the site is public. Never use a `VITE_` name for the key: Vite copies those into the public JavaScript. **If you set `VITE_GEMINI_API_KEY` on an earlier deployment, replace that key.**
 
-The rewrite rule sends all routes to `index.html`, which keeps the SPA shell working correctly behind Vercel.
+Optional: `VITE_ANALYTICS_REMOTE_ENABLED=true` with `VITE_ANALYTICS_REMOTE_ENDPOINT` sends usage events to your own endpoint. Otherwise they stay in the browser. `VITE_ENABLE_INTERNAL_TOOLS=true` shows the debug tab.
 
+## Code
 
-## Product planning
-
-- See [`PRD.md`](./PRD.md) for requirements and implementation context.
-- See [`FEATURE_ROADMAP.md`](./FEATURE_ROADMAP.md) for phased feature roadmap and next steps.
-- See [`QA_SMOKE_CHECKLIST.md`](./QA_SMOKE_CHECKLIST.md) for release smoke validation and analytics checks.
-- See [`docs/RELEASE_CHECKLIST.md`](./docs/RELEASE_CHECKLIST.md) for the PR/release checklist and required quality gates.
-- Set `VITE_ANALYTICS_REMOTE_ENABLED=true` plus `VITE_ANALYTICS_REMOTE_ENDPOINT` to enable remote analytics dual-write and parity checks in the debug panel.
-- AI prompt/runtime versions are centralized in `services/aiConfig.ts` and evaluated against fixed fixtures in `services/agentEvaluationFixtures.ts`.
-- Preference learning and recommendation reranking now live in `services/personalizationService.ts`.
-- Multi-agent production readiness heuristics and dashboard orchestration now live in `services/productionReadinessService.ts`.
-- See [`VC_DEFENSIBILITY.md`](./VC_DEFENSIBILITY.md) for competitive review and defensibility strategy.
-- See [`VC_PRODUCTION_ROADMAP.md`](./VC_PRODUCTION_ROADMAP.md) for the investor-facing roadmap to make Chromacloset VC- and production-worthy.
-- See [`PRODUCTION_NEXT_5_PHASES.md`](./PRODUCTION_NEXT_5_PHASES.md) for the recommended next five phases to turn the current app into a production-grade product.
-- See [`skills/closet-agent/SKILL.md`](./skills/closet-agent/SKILL.md) for the repo-local multi-agent workflow skill that routes future work across scan, stylist, data, insights, and release lanes.
-- See [`VC_DEFENSIBILITY.md`](./VC_DEFENSIBILITY.md) for competitive review and defensibility strategy.
+- `components/`: screens. `contexts/ClosetContext.tsx` holds the closet
+- `services/`: logic with no UI (colors, outfits, preferences, storage)
+- `server/ai.ts`: every Gemini call. `services/aiConfig.ts` has the models and prompts
+- `docs/`: release and smoke checklists. `docs/planning/` has earlier product plans

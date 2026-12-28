@@ -1,10 +1,34 @@
-import { Type } from "@google/genai";
-import { WardrobeItem, OutfitRecommendation, WardrobeGap, StylePersona, Category, AgentMode } from "../types.js";
-import { AGENT_MODE_CONFIG, AI_RUNTIME_PROFILE, buildOutfitGenerationPrompt, buildStylingChatSystemInstruction, buildWardrobeGapPrompt } from "./aiConfig.js";
-import { createGeminiClient } from "./aiClient.js";
+import { WardrobeItem, OutfitRecommendation, WardrobeGap, StylePersona, Category, PatternType, AgentMode, ChatMessage } from "../types.js";
+import { AGENT_MODE_CONFIG, AI_RUNTIME_PROFILE } from "./aiConfig.js";
+import { callAi, isAiAvailable } from "./aiClient.js";
+import { prioritizeClosetGaps } from "./productionReadinessService.js";
 import { getWeatherFocus, normalizeOutfits } from "./stylistLogic.js";
 
-const buildFallbackOutfits = (
+const QUIET_FAMILIES = ['Neutral', 'Black', 'White', 'Gray', 'Brown'];
+const isQuiet = (item: WardrobeItem) => QUIET_FAMILIES.includes(item.colorFamily) || item.colorName === 'Navy';
+const isPatterned = (item: WardrobeItem) => item.patternType !== PatternType.SOLID;
+
+const scorePairing = (top: WardrobeItem, bottom: WardrobeItem, agentMode: AgentMode): number => {
+  let score = 0;
+  const quietCount = [top, bottom].filter(isQuiet).length;
+  score += agentMode === 'Editorial' ? 2 - quietCount : quietCount;
+  if (top.colorFamily === bottom.colorFamily) score -= 1;
+  if (isPatterned(top) && isPatterned(bottom)) score -= 3;
+  else if (isPatterned(top) || isPatterned(bottom)) score += agentMode === 'Precision' ? -1 : 1;
+  return score;
+};
+
+const explainPairing = (top: WardrobeItem, bottom: WardrobeItem): string => {
+  if (isPatterned(top) !== isPatterned(bottom)) return 'One pattern with one plain piece keeps the look calm.';
+  if (isQuiet(top) && isQuiet(bottom)) return 'Both pieces are neutral, so shoes or an accessory can carry the color.';
+  if (isQuiet(top) || isQuiet(bottom)) return 'A neutral piece lets the colored one stand out.';
+  return top.colorFamily === bottom.colorFamily
+    ? 'Two shades of one color look deliberate when one is clearly darker.'
+    : 'Two colors is enough here. Keep shoes and layers neutral.';
+};
+
+/** Looks built from color and category rules, used when AI is off or fails. */
+export const buildFallbackOutfits = (
   items: WardrobeItem[],
   occasion: string,
   persona: StylePersona,
@@ -17,58 +41,43 @@ const buildFallbackOutfits = (
   const shoes = items.filter((item) => item.category === Category.SHOES);
   const accessories = items.filter((item) => item.category === Category.ACCESSORIES);
   const weatherFocus = getWeatherFocus(weather);
-  const results: OutfitRecommendation[] = [];
-  const seenSignatures = new Set<string>();
+  const wantsLayer = weatherFocus === 'cold' || weatherFocus === 'rain';
+  const batch = Date.now();
 
-  for (const top of tops) {
-    for (const bottom of bottoms) {
-      const itemIds = [top.id, bottom.id];
-      if (weatherFocus !== 'warm' && outerwear[0]) itemIds.push(outerwear[0].id);
-      if (shoes[0]) itemIds.push(shoes[0].id);
-      if (accessories[0] && weatherFocus !== 'rain') itemIds.push(accessories[0].id);
+  const pairs = tops
+    .flatMap((top) => bottoms.map((bottom) => ({ top, bottom, score: scorePairing(top, bottom, agentMode) })))
+    .sort((a, b) => b.score - a.score);
 
-      const signature = [...itemIds].sort().join('|');
-      if (seenSignatures.has(signature)) continue;
-      seenSignatures.add(signature);
-
-      results.push({
-        id: `fallback-${results.length}`,
-        title: `${agentMode} ${persona} ${occasion} Look ${results.length + 1}`,
-        description: `${top.colorName} ${top.subcategory} paired with ${bottom.colorName} ${bottom.subcategory}.`,
-        stylistTip: `${AGENT_MODE_CONFIG[agentMode].instructions} Lead with balance: anchor the look with a ${top.colorFamily.toLowerCase()} top and build around it for ${occasion.toLowerCase()}.`,
-        itemIds,
-        occasion,
-        styleVibe: persona,
-        weatherFocus,
-        generationSource: 'fallback',
-        generationVersion: AI_RUNTIME_PROFILE.outfitGeneration.promptVersion,
-      });
-
-      if (results.length === 3) {
-        return results;
-      }
-    }
+  // Prefer three looks that share as little as possible.
+  const picked: typeof pairs = [];
+  while (picked.length < 3 && picked.length < pairs.length) {
+    const reuse = (pair: typeof pairs[number]) =>
+      picked.filter((p) => p.top.id === pair.top.id).length * 3 + picked.filter((p) => p.bottom.id === pair.bottom.id).length * 2;
+    const next = pairs
+      .filter((pair) => !picked.includes(pair))
+      .sort((a, b) => (b.score - reuse(b)) - (a.score - reuse(a)))[0];
+    picked.push(next);
   }
 
-  return results;
-};
+  return picked.map(({ top, bottom }, index) => {
+    const pieces = [top, bottom];
+    if (outerwear.length > 0 && (wantsLayer || (weatherFocus === 'mild' && index % 2 === 0))) pieces.push(outerwear[index % outerwear.length]);
+    if (shoes.length > 0) pieces.push(shoes[index % shoes.length]);
+    if (accessories.length > 0 && weatherFocus !== 'rain') pieces.push(accessories[index % accessories.length]);
 
-
-const OUTFIT_SCHEMA = {
-  type: Type.OBJECT,
-  properties: {
-    id: { type: Type.STRING },
-    title: { type: Type.STRING },
-    description: { type: Type.STRING },
-    stylistTip: { type: Type.STRING, description: "Professional advice on how to wear this look." },
-    itemIds: {
-      type: Type.ARRAY,
-      items: { type: Type.STRING }
-    },
-    occasion: { type: Type.STRING },
-    styleVibe: { type: Type.STRING }
-  },
-  required: ["id", "title", "description", "stylistTip", "itemIds", "occasion", "styleVibe"]
+    return {
+      id: `fallback-${batch}-${index}`,
+      title: `${top.colorName} ${top.subcategory} with ${bottom.colorName} ${bottom.subcategory}`,
+      description: `For ${occasion.toLowerCase()}: ${pieces.map((piece) => `${piece.colorName} ${piece.subcategory}`.toLowerCase()).join(', ')}.`,
+      stylistTip: explainPairing(top, bottom),
+      itemIds: pieces.map((piece) => piece.id),
+      occasion,
+      styleVibe: persona,
+      weatherFocus,
+      generationSource: 'fallback' as const,
+      generationVersion: AI_RUNTIME_PROFILE.outfitGeneration.promptVersion,
+    };
+  });
 };
 
 export const getActiveStylistProfile = (agentMode: AgentMode) => ({
@@ -83,7 +92,6 @@ export const getActiveStylistProfile = (agentMode: AgentMode) => ({
   fallbackStrategy: 'deterministic_capsule_builder',
 });
 
-// Create a new GoogleGenAI instance inside each function to ensure it always uses the most current API key from process.env.
 export const generateOutfits = async (
   items: WardrobeItem[],
   occasion: string,
@@ -92,41 +100,21 @@ export const generateOutfits = async (
   agentMode: AgentMode = 'Balanced'
 ): Promise<OutfitRecommendation[]> => {
   if (items.length < 2) return [];
-
-  const ai = createGeminiClient();
-
-  const itemManifest = items.map(i => ({
-    id: i.id,
-    desc: `${i.colorName} ${i.subcategory} (${i.category})`,
-    family: i.colorFamily
-  }));
+  if (!(await isAiAvailable())) return buildFallbackOutfits(items, occasion, persona, weather, agentMode);
 
   try {
-    const response = await ai.models.generateContent({
-      model: AI_RUNTIME_PROFILE.outfitGeneration.model,
-      contents: {
-        parts: [{
-          text: buildOutfitGenerationPrompt({
-            persona,
-            agentMode,
-            occasion,
-            weather,
-            itemManifest,
-          })
-        }]
-      },
-      config: {
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.ARRAY,
-          items: OUTFIT_SCHEMA
-        }
-      }
+    const { outfits } = await callAi<{ outfits: OutfitRecommendation[] }>('outfits', {
+      items: items.map((i) => ({ id: i.id, desc: `${i.colorName} ${i.subcategory} (${i.category})`, family: i.colorFamily })),
+      occasion,
+      persona,
+      weather,
+      agentMode,
     });
-
-    const parsed = JSON.parse(response.text || "[]") as OutfitRecommendation[];
-    const normalized = normalizeOutfits(parsed, items, weather).map((outfit) => ({
+    // The model numbers its looks 1, 2, 3 each time, which would clash with saved looks.
+    const batch = Date.now();
+    const normalized = normalizeOutfits(outfits, items, weather).map((outfit, index) => ({
       ...outfit,
+      id: `look-${batch}-${index}`,
       generationSource: 'model' as const,
       generationVersion: AI_RUNTIME_PROFILE.outfitGeneration.promptVersion,
     }));
@@ -137,75 +125,39 @@ export const generateOutfits = async (
   }
 };
 
-export const createStylingChat = (items: WardrobeItem[], persona: StylePersona, agentMode: AgentMode = 'Balanced') => {
-  const ai = createGeminiClient();
-  const itemManifest = items.map(i => `${i.colorName} ${i.subcategory}`).join(", ");
-
-  return ai.chats.create({
-    model: AI_RUNTIME_PROFILE.stylistChat.model,
-    config: {
-      systemInstruction: buildStylingChatSystemInstruction(items, persona, agentMode)
-    }
+export const sendStylingMessage = async (
+  messages: ChatMessage[],
+  items: WardrobeItem[],
+  persona: StylePersona,
+  agentMode: AgentMode,
+): Promise<string> => {
+  const { text } = await callAi<{ text: string }>('chat', {
+    messages,
+    items: items.map((i) => ({ desc: `${i.colorName} ${i.subcategory}` })),
+    persona,
+    agentMode,
   });
+  return text;
 };
 
-export const searchForGapItems = async (gap: WardrobeGap) => {
-  const ai = createGeminiClient();
-  const response = await ai.models.generateContent({
-    model: AI_RUNTIME_PROFILE.shoppingSearch.model,
-    contents: `Find shopping recommendations for a ${gap.suggestedColor} ${gap.itemType}. Focus on brands like Everlane, Uniqlo, or high-quality basics.`,
-    config: {
-      tools: [{ googleSearch: {} }]
-    }
+export const searchForGapItems = (gap: WardrobeGap) =>
+  callAi<{ text: string; sources: Array<{ uri: string; title: string }> }>('shop', {
+    color: gap.suggestedColor,
+    itemType: gap.itemType,
   });
-
-  const grounding = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
-  return {
-    text: response.text,
-    sources: grounding.map((chunk: any) => chunk.web).filter(Boolean)
-  };
-};
 
 export const analyzeWardrobeGaps = async (items: WardrobeItem[]): Promise<WardrobeGap[]> => {
   if (items.length === 0) return [];
-
-  const ai = createGeminiClient();
-  const itemManifest = items.map(i => ({
-    category: i.category,
-    type: i.subcategory,
-    color: i.colorName,
-    family: i.colorFamily
-  }));
+  const localGaps = prioritizeClosetGaps(items).filter((gap) => gap.priority !== 'low').slice(0, 3);
+  if (!(await isAiAvailable())) return localGaps;
 
   try {
-    const response = await ai.models.generateContent({
-      model: AI_RUNTIME_PROFILE.wardrobeGaps.model,
-      contents: {
-        parts: [{
-          text: buildWardrobeGapPrompt(itemManifest)
-        }]
-      },
-      config: {
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.ARRAY,
-          items: {
-            type: Type.OBJECT,
-            properties: {
-              itemType: { type: Type.STRING },
-              suggestedColor: { type: Type.STRING },
-              reasoning: { type: Type.STRING },
-              priority: { type: Type.STRING }
-            },
-            required: ["itemType", "suggestedColor", "reasoning", "priority"]
-          }
-        }
-      }
+    const { gaps } = await callAi<{ gaps: WardrobeGap[] }>('gaps', {
+      items: items.map((i) => ({ category: i.category, type: i.subcategory, color: i.colorName, family: i.colorFamily })),
     });
-
-    return JSON.parse(response.text || '[]') as WardrobeGap[];
+    return gaps;
   } catch (error) {
     console.error('Wardrobe gap analysis error:', error);
-    return [];
+    return localGaps;
   }
 };

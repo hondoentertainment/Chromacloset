@@ -87,7 +87,7 @@ Use this reference when routing work to one or more sub-agents.
 
 **Primary files**
 - `tests/services/*`
-- `QA_SMOKE_CHECKLIST.md`
+- `docs/QA_SMOKE_CHECKLIST.md`
 - `docs/RELEASE_CHECKLIST.md`
 - `.github/workflows/ci.yml`
 - `README.md`
