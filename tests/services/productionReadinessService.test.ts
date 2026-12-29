@@ -53,13 +53,13 @@ test('buildWeeklyPlannerPreview fills planner slots from saved outfits', () => {
   const planner = buildWeeklyPlannerPreview(savedOutfits);
   assert.equal(planner.length, 5);
   assert.equal(planner[0].title, 'Monday Look');
-  assert.equal(planner[4].title, 'Planner slot open');
+  assert.equal(planner[4].title, 'Nothing planned');
 });
 
 test('prioritizeClosetGaps surfaces highest-need category first', () => {
   const gaps = prioritizeClosetGaps(items);
   assert.equal(gaps[0].priority, 'high');
-  assert.match(gaps[0].reasoning, /unlocks more outfit combinations/i);
+  assert.match(gaps[0].reasoning, /makes new combinations/i);
 });
 
 test('buildSyncReadinessSummary scores completeness across major datasets', () => {

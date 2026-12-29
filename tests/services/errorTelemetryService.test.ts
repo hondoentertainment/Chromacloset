@@ -34,7 +34,7 @@ test('getOutfitGenerationFailureMessage maps all reason buckets', () => {
 test('getChatFailureMessage maps chat failure reason buckets', () => {
   assert.equal(
     getChatFailureMessage('session_unavailable'),
-    'The style consultant is not ready yet. Reinitialize chat to retry.',
+    'The stylist is not ready yet. Start over to retry.',
   );
   assert.equal(
     getChatFailureMessage('send_error'),

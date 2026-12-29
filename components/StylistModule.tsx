@@ -1,24 +1,20 @@
 
 import React, { useState, useEffect, useRef } from 'react';
-import { generateOutfits, analyzeWardrobeGaps, searchForGapItems, createStylingChat, getActiveStylistProfile } from '../services/stylistService';
+import { generateOutfits, analyzeWardrobeGaps, searchForGapItems, sendStylingMessage, getActiveStylistProfile } from '../services/stylistService';
 import { WardrobeItem, OutfitRecommendation, WardrobeGap, StylePersona, ChatMessage, AgentMode } from '../types';
+import { isAiAvailable } from '../services/aiClient';
 import { trackEvent } from '../services/analyticsService';
 import { buildPreferenceMemory, getStyleBriefSuggestion, rerankOutfitsWithPreferences } from '../services/personalizationService';
+import { AGENT_MODE_CONFIG } from '../services/aiConfig';
 import { useCloset } from '../contexts/ClosetContext';
 import { getChatFailureMessage, getOutfitGenerationFailureMessage } from '../services/errorTelemetryService';
 
-interface StylistModuleProps {
-  items: WardrobeItem[];
-  savedOutfits: OutfitRecommendation[];
-  onSavedOutfitsChange: React.Dispatch<React.SetStateAction<OutfitRecommendation[]>>;
-}
-
 const PERSONAS: StylePersona[] = ['Minimalist', 'Streetwear', 'Classic Professional', 'Bohemian', 'Quiet Luxury', 'Bold & Eclectic'];
-const AGENT_MODES: Array<{ mode: AgentMode; title: string; desc: string }> = [
-  { mode: 'Precision', title: 'Precision Agent', desc: 'Optimizes for practicality, compatibility, and low-risk outfit confidence.' },
-  { mode: 'Balanced', title: 'Balanced Agent', desc: 'Blends polish, versatility, and tasteful creativity for everyday performance.' },
-  { mode: 'Editorial', title: 'Editorial Agent', desc: 'Pushes stronger contrasts, bolder layering, and more fashion-forward looks.' },
-];
+const AGENT_MODES = (Object.keys(AGENT_MODE_CONFIG) as AgentMode[]).map((mode) => ({
+  mode,
+  title: AGENT_MODE_CONFIG[mode].title,
+  desc: AGENT_MODE_CONFIG[mode].description,
+}));
 
 // Props interface for OutfitCard component.
 interface OutfitCardProps {
@@ -56,12 +52,7 @@ const OutfitCard: React.FC<OutfitCardProps> = ({
           <div className="mt-2 flex flex-wrap gap-2">
             {outfit.generationSource && (
               <span className={`inline-flex items-center rounded-full px-2 py-1 text-[10px] font-black uppercase tracking-[0.18em] ${outfit.generationSource === 'fallback' ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700'}`}>
-                {outfit.generationSource === 'fallback' ? 'Fallback plan' : 'AI generated'}
-              </span>
-            )}
-            {outfit.generationVersion && (
-              <span className="inline-flex items-center rounded-full bg-slate-100 px-2 py-1 text-[10px] font-black uppercase tracking-[0.18em] text-slate-500">
-                {outfit.generationVersion}
+                {outfit.generationSource === 'fallback' ? 'From color rules' : 'From AI'}
               </span>
             )}
           </div>
@@ -81,6 +72,7 @@ const OutfitCard: React.FC<OutfitCardProps> = ({
           )}
           <button 
             onClick={() => onToggleSave(outfit)} 
+            aria-label={isSavedView ? 'Remove this look' : 'Save this look'}
             className={`w-8 h-8 rounded-full flex items-center justify-center transition-all ${isSavedView ? 'text-slate-300 hover:text-red-500' : 'text-indigo-600'}`}
           >
             {isSavedView ? (
@@ -95,16 +87,16 @@ const OutfitCard: React.FC<OutfitCardProps> = ({
       </div>
       
       <div className="flex-1 space-y-4">
-        <p className="text-sm text-slate-500 leading-relaxed">"{outfit.description}"</p>
+        <p className="text-sm text-slate-500 leading-relaxed">{outfit.description}</p>
         
         <div className="bg-slate-50 rounded-2xl p-4 border border-slate-100">
-          <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2">Concierge Tip</p>
+          <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2">Tip</p>
           <p className="text-xs text-slate-600 italic leading-relaxed">{outfit.stylistTip}</p>
         </div>
 
         {outfit.recommendedBecause && (
           <div className="rounded-2xl border border-emerald-100 bg-emerald-50 p-4">
-            <p className="text-[10px] font-black text-emerald-600 uppercase tracking-widest mb-2">Why this is ranked highly</p>
+            <p className="text-[10px] font-black text-emerald-600 uppercase tracking-widest mb-2">Why this one</p>
             <p className="text-xs text-emerald-800 leading-relaxed">{outfit.recommendedBecause}</p>
           </div>
         )}
@@ -128,7 +120,7 @@ const OutfitCard: React.FC<OutfitCardProps> = ({
         {isSavedView && onUpdateNotes && (
           <div className="pt-4 border-t border-slate-100">
             <div className="flex justify-between items-center mb-2">
-              <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Stylist Notes</span>
+              <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Notes</span>
               <button 
                 onClick={() => setIsEditingNotes(!isEditingNotes)}
                 className="text-[10px] font-bold text-indigo-500 hover:underline"
@@ -164,13 +156,13 @@ const OutfitCard: React.FC<OutfitCardProps> = ({
             onClick={() => onSetFeedback(outfit.id, 'love', isSavedView ? 'lookbook' : 'curator')}
             className={`flex-1 py-2 rounded-xl text-xs font-bold border transition-all ${outfit.outfitFeedback === 'love' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-200'}`}
           >
-            👍 Love this
+            Love it
           </button>
           <button
             onClick={() => onSetFeedback(outfit.id, 'skip', isSavedView ? 'lookbook' : 'curator')}
             className={`flex-1 py-2 rounded-xl text-xs font-bold border transition-all ${outfit.outfitFeedback === 'skip' ? 'bg-rose-50 text-rose-700 border-rose-200' : 'bg-white text-slate-600 border-slate-200 hover:border-rose-200'}`}
           >
-            👎 Skip
+            Not for me
           </button>
         </div>
       )}
@@ -184,7 +176,7 @@ const OutfitCard: React.FC<OutfitCardProps> = ({
             : 'bg-indigo-600 text-white hover:bg-indigo-700 shadow-lg shadow-indigo-100'
           }`}
         >
-          {isAlreadySaved ? 'Saved to Lookbook' : 'Add to Lookbook'}
+          {isAlreadySaved ? 'Saved' : 'Save this look'}
         </button>
       )}
     </div>
@@ -209,7 +201,7 @@ export const StylistModule: React.FC = () => {
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [userInput, setUserInput] = useState('');
   const [isSending, setIsSending] = useState(false);
-  const chatSessionRef = useRef<any>(null);
+  const [aiAvailable, setAiAvailable] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const [weather, setWeather] = useState<string | null>(null);
@@ -226,7 +218,7 @@ export const StylistModule: React.FC = () => {
     }
 
     const timeoutId = window.setTimeout(() => {
-      setLoadingHint('Still curating looks — Gemini is taking longer than usual. You can keep waiting or retry.');
+      setLoadingHint('This is taking longer than usual.');
     }, 6000);
 
     return () => window.clearTimeout(timeoutId);
@@ -234,14 +226,10 @@ export const StylistModule: React.FC = () => {
 
 
   useEffect(() => {
-    if (isChatOpen && !chatSessionRef.current) {
-      chatSessionRef.current = createStylingChat(items, persona, agentMode);
-    }
-  }, [isChatOpen, items, persona, agentMode]);
-
-  useEffect(() => {
-    chatSessionRef.current = null;
-  }, [persona, agentMode, items]);
+    let active = true;
+    void isAiAvailable().then((available) => { if (active) setAiAvailable(available); });
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     scrollRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -253,7 +241,7 @@ export const StylistModule: React.FC = () => {
   };
 
   const reinitializeChatSession = () => {
-    chatSessionRef.current = createStylingChat(items, persona, agentMode);
+    setChatMessages([]);
     trackEvent('chat_reinitialized', { persona });
     setChatError(null);
   };
@@ -266,12 +254,6 @@ export const StylistModule: React.FC = () => {
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!userInput.trim() || isSending) return;
-    if (!chatSessionRef.current) {
-      trackEvent('chat_failed', { reason: 'session_unavailable', persona });
-      setChatError(getChatFailureMessage('session_unavailable'));
-      return;
-    }
-
     const userMsg: ChatMessage = { role: 'user', text: userInput };
     trackEvent('stylist_chat_message_sent', { persona, message_length: userInput.trim().length });
     setChatMessages(prev => [...prev, userMsg]);
@@ -280,8 +262,8 @@ export const StylistModule: React.FC = () => {
     setChatError(null);
 
     try {
-      const result = await chatSessionRef.current.sendMessage({ message: userInput });
-      const modelMsg: ChatMessage = { role: 'model', text: result.text };
+      const reply = await sendStylingMessage([...chatMessages, userMsg], items, persona, agentMode);
+      const modelMsg: ChatMessage = { role: 'model', text: reply };
       setChatMessages(prev => [...prev, modelMsg]);
     } catch (err) {
       trackEvent('chat_failed', { reason: 'send_error', persona });
@@ -331,7 +313,7 @@ export const StylistModule: React.FC = () => {
       const reason = error instanceof Error && error.message === 'timeout' ? 'timeout' : 'service_error';
       trackEvent('outfits_generation_failed', { reason, persona, occasion });
       setGenerationError(getOutfitGenerationFailureMessage(reason));
-      showToast("Style engine is warming up.");
+      showToast("Outfits could not be made. Try again.");
     } finally {
       setLoading(false);
     }
@@ -342,12 +324,12 @@ export const StylistModule: React.FC = () => {
     if (isAlreadySaved) {
       onSavedOutfitsChange(prev => prev.filter(o => o.id !== outfit.id));
       trackEvent('outfit_unsaved', { outfit_id: outfit.id });
-      showToast("Removed from Lookbook");
+      showToast("Removed");
     } else {
       const newOutfit = { ...outfit, isSaved: true, dateSaved: Date.now() };
       onSavedOutfitsChange(prev => [newOutfit, ...prev]);
       trackEvent('outfit_saved', { outfit_id: outfit.id });
-      showToast("Added to Lookbook ✨");
+      showToast("Saved");
     }
   };
 
@@ -379,40 +361,6 @@ export const StylistModule: React.FC = () => {
 
   return (
     <div className="py-12 max-w-6xl mx-auto space-y-12 px-4 animate-in fade-in duration-700 relative">
-      <section className="rounded-[2.5rem] border border-white/10 bg-white/5 backdrop-blur-2xl p-8 md:p-10 shadow-[0_24px_90px_rgba(15,23,42,0.28)]">
-        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-8">
-          <div className="space-y-4">
-            <div className="inline-flex items-center gap-2 rounded-full border border-fuchsia-400/20 bg-fuchsia-400/10 px-4 py-1.5 text-xs font-black uppercase tracking-[0.24em] text-fuchsia-200">
-              Style Concierge Experience
-            </div>
-            <div>
-              <h1 className="text-3xl md:text-4xl font-black tracking-tight text-white">Editorial-grade outfit curation with live AI assistance.</h1>
-              <p className="mt-3 max-w-2xl text-slate-300 leading-relaxed">
-                Build looks with weather context, save high-performing combinations, and refine your aesthetic with a premium recommendation workspace inspired by modern luxury retail tooling.
-              </p>
-            </div>
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            {[
-              { label: 'Inventory ready', value: items.length },
-              { label: 'Saved looks', value: savedOutfits.length },
-              { label: 'Persona', value: persona },
-              { label: 'Agent mode', value: agentMode },
-              { label: 'Prompt version', value: activeProfile.promptVersion },
-              { label: 'Top signal', value: preferenceMemory.topColorFamilies[0] || 'Learning' },
-              { label: 'Fallback path', value: activeProfile.fallbackStrategy },
-              { label: 'Loved looks', value: preferenceMemory.lovedOutfitCount },
-              { label: 'Occasion', value: occasion },
-            ].map((card) => (
-              <div key={card.label} className="rounded-2xl border border-white/10 bg-slate-900/50 px-4 py-3">
-                <p className="text-[10px] font-black uppercase tracking-[0.22em] text-slate-400">{card.label}</p>
-                <p className="mt-2 text-lg font-black text-white">{card.value}</p>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
-
       {/* Toast Notification */}
       {toast && (
         <div className="fixed bottom-10 left-1/2 -translate-x-1/2 z-[200] bg-slate-900 text-white px-6 py-3 rounded-2xl shadow-2xl flex items-center gap-3 animate-in slide-in-from-bottom-10">
@@ -449,9 +397,8 @@ export const StylistModule: React.FC = () => {
         <div className="fixed inset-y-0 right-0 w-full sm:w-96 bg-white shadow-2xl z-[110] border-l border-slate-100 flex flex-col animate-in slide-in-from-right duration-300">
           <div className="p-6 border-b border-slate-100 flex items-center justify-between">
             <div>
-              <h4 className="font-bold text-slate-900">Style Consultant</h4>
-              <p className="text-[10px] text-indigo-500 font-bold uppercase">Persona: {persona}</p>
-              <p className="text-[10px] text-slate-400 font-semibold uppercase mt-1">{activeProfile.chatPromptVersion} · {activeProfile.chatModel}</p>
+              <h4 className="font-bold text-slate-900">Stylist</h4>
+              <p className="text-[10px] text-indigo-500 font-bold uppercase">{persona}</p>
             </div>
             <button onClick={() => setIsChatOpen(false)} className="p-2 hover:bg-slate-50 rounded-full">
               <svg className="w-5 h-5 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
@@ -477,7 +424,7 @@ export const StylistModule: React.FC = () => {
                 </div>
               </div>
             ))}
-            {isSending && <div className="text-xs text-slate-400 animate-pulse">Consultant is thinking...</div>}
+            {isSending && <div className="text-xs text-slate-400 animate-pulse">Thinking...</div>}
             {chatError && (
               <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
                 <p>{chatError}</p>
@@ -485,7 +432,7 @@ export const StylistModule: React.FC = () => {
                   onClick={reinitializeChatSession}
                   className="mt-2 rounded-lg bg-rose-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-rose-700"
                 >
-                  Reinitialize chat
+                  Start over
                 </button>
               </div>
             )}
@@ -508,10 +455,10 @@ export const StylistModule: React.FC = () => {
 
       <div className="flex flex-col md:flex-row justify-between items-end gap-6">
         <div className="space-y-2">
-          <h2 className="text-4xl font-black text-slate-900 tracking-tight">Style Concierge</h2>
+          <h2 className="text-3xl font-bold text-white tracking-tight">Outfits</h2>
           <div className="flex items-center gap-4">
-             <p className="text-slate-500 text-lg">Intelligent wardrobe coordination.</p>
-             <button
+             <p className="text-slate-300">Looks made from your own clothes.</p>
+             {aiAvailable && <button
                onClick={() => {
                  trackEvent('stylist_chat_opened', { persona });
                  setIsChatOpen(true);
@@ -519,13 +466,13 @@ export const StylistModule: React.FC = () => {
                className="flex items-center gap-2 bg-white px-4 py-1.5 rounded-full border border-slate-200 text-sm font-bold text-slate-700 hover:border-indigo-600 transition-all shadow-sm"
              >
                <span className="w-2 h-2 bg-indigo-600 rounded-full animate-ping"></span>
-               Consult Gemini
-             </button>
+               Ask the stylist
+             </button>}
           </div>
         </div>
         <div className="flex bg-slate-100 p-1.5 rounded-2xl">
-          <button onClick={() => setShowSaved(false)} className={`px-6 py-2 rounded-xl text-sm font-bold transition-all ${!showSaved ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500'}`}>Curator</button>
-          <button onClick={() => setShowSaved(true)} className={`px-6 py-2 rounded-xl text-sm font-bold transition-all ${showSaved ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500'}`}>Lookbook ({savedOutfits.length})</button>
+          <button onClick={() => setShowSaved(false)} className={`px-6 py-2 rounded-xl text-sm font-bold transition-all ${!showSaved ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500'}`}>Make outfits</button>
+          <button onClick={() => setShowSaved(true)} className={`px-6 py-2 rounded-xl text-sm font-bold transition-all ${showSaved ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500'}`}>Saved ({savedOutfits.length})</button>
         </div>
       </div>
 
@@ -534,7 +481,7 @@ export const StylistModule: React.FC = () => {
           <div className="lg:col-span-4 space-y-6">
             <div className="bg-white p-7 rounded-[2.5rem] border border-slate-100 shadow-sm space-y-8">
               <div>
-                <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-4">Style Persona</label>
+                <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-4">Style</label>
                 <div className="flex flex-wrap gap-2">
                   {PERSONAS.map(p => (
                     <button
@@ -551,7 +498,7 @@ export const StylistModule: React.FC = () => {
               </div>
 
               <div>
-                <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-4">Styling Agent</label>
+                <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-4">Approach</label>
                 <div className="grid grid-cols-1 gap-3">
                   {AGENT_MODES.map((agent) => (
                     <button
@@ -595,7 +542,7 @@ export const StylistModule: React.FC = () => {
               </div>
 
               <div>
-                <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-3">Weather Context</label>
+                <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-3">Weather</label>
                 <input
                   value={weather || ''}
                   onChange={(e) => setWeather(e.target.value || null)}
@@ -604,19 +551,11 @@ export const StylistModule: React.FC = () => {
                 />
               </div>
 
-              <div className="rounded-2xl border border-slate-100 bg-slate-50 p-4">
-                <p className="text-[10px] font-black uppercase tracking-[0.22em] text-slate-400">Agent brief</p>
-                <p className="mt-2 text-sm font-semibold text-slate-900">{agentMode} mode • {persona}</p>
-                <p className="mt-2 text-xs leading-relaxed text-slate-500">
-                  {AGENT_MODES.find((agent) => agent.mode === agentMode)?.desc}
-                </p>
-              </div>
-
               <div className="rounded-2xl border border-emerald-100 bg-emerald-50/80 p-4 space-y-3">
                 <div className="flex items-center justify-between gap-3">
                   <div>
-                    <p className="text-[10px] font-black uppercase tracking-[0.22em] text-emerald-600">Preference memory</p>
-                    <p className="mt-2 text-sm font-semibold text-slate-900">{preferenceMemory.topColorFamilies.length ? preferenceMemory.topColorFamilies.join(' • ') : 'Building your profile...'}</p>
+                    <p className="text-[10px] font-black uppercase tracking-[0.22em] text-emerald-600">What you like</p>
+                    <p className="mt-2 text-sm font-semibold text-slate-900">{preferenceMemory.topColorFamilies.length ? preferenceMemory.topColorFamilies.join(' • ') : 'Save or rate looks to teach it'}</p>
                   </div>
                   {learnedBrief.persona && (
                     <button
@@ -624,19 +563,19 @@ export const StylistModule: React.FC = () => {
                         if (learnedBrief.persona) setPersona(learnedBrief.persona);
                         if (learnedBrief.occasion) setOccasion(learnedBrief.occasion);
                         if (learnedBrief.weather) setWeather(learnedBrief.weather);
-                        showToast('Applied learned style brief');
+                        showToast('Settings filled in');
                       }}
                       className="rounded-xl bg-emerald-600 px-3 py-2 text-[10px] font-black uppercase tracking-[0.16em] text-white hover:bg-emerald-700"
                     >
-                      Use learned brief
+                      Use these
                     </button>
                   )}
                 </div>
                 <p className="text-xs text-slate-600">
-                  Favorite persona: <span className="font-semibold">{preferenceMemory.favoritePersona || 'Learning'}</span> · Favorite occasion: <span className="font-semibold">{preferenceMemory.favoriteOccasion || 'Learning'}</span>
+                  Style: <span className="font-semibold">{preferenceMemory.favoritePersona || 'not known yet'}</span> · Occasion: <span className="font-semibold">{preferenceMemory.favoriteOccasion || 'not known yet'}</span>
                 </p>
                 <p className="text-xs text-slate-500">
-                  Signals: {preferenceMemory.lovedOutfitCount} loved · {preferenceMemory.skippedOutfitCount} skipped · Top category {preferenceMemory.topCategories[0]?.category || 'pending'}
+                  {preferenceMemory.lovedOutfitCount} loved · {preferenceMemory.skippedOutfitCount} skipped · Top category: {preferenceMemory.topCategories[0]?.category || 'not known yet'}
                 </p>
               </div>
 
@@ -645,7 +584,7 @@ export const StylistModule: React.FC = () => {
                 disabled={loading || items.length < 2}
                 className="w-full py-4 bg-slate-900 text-white rounded-2xl font-bold shadow-xl shadow-slate-200 hover:bg-black transition-all flex items-center justify-center gap-3 disabled:opacity-50"
               >
-                {loading ? 'Curating...' : 'Generate Outfits'}
+                {loading ? 'Working...' : 'Make outfits'}
                 <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" /></svg>
               </button>
 
@@ -656,7 +595,7 @@ export const StylistModule: React.FC = () => {
                     onClick={handleRetryGeneration}
                     className="mt-2 px-3 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-bold hover:bg-rose-700"
                   >
-                    Retry generation
+                    Try again
                   </button>
                 </div>
               )}
@@ -668,20 +607,21 @@ export const StylistModule: React.FC = () => {
               )}
             </div>
 
-            <div className="bg-gradient-to-br from-indigo-900 to-slate-900 rounded-[2.5rem] p-8 text-white shadow-xl shadow-indigo-100">
-               <h4 className="text-xl font-bold mb-2">Wardrobe Gaps</h4>
-               <p className="text-indigo-200 text-sm mb-6 leading-relaxed">Let Gemini analyze your collection to find the missing links that maximize your outfits.</p>
+            <div className="bg-gradient-to-br from-indigo-900 to-slate-900 rounded-3xl p-8 text-white border border-white/10">
+               <h4 className="text-xl font-bold mb-2">What is missing</h4>
+               <p className="text-indigo-200 text-sm mb-6 leading-relaxed">See which pieces would open up the most new outfits.</p>
                <button 
                   onClick={async () => {
                     setGapLoading(true);
                     const res = await analyzeWardrobeGaps(items);
                     setGaps(res);
+                    if (res.length === 0) showToast('Your closet covers the basics.');
                     setGapLoading(false);
                   }}
                   disabled={gapLoading}
                   className="w-full py-3 bg-white/10 hover:bg-white/20 border border-white/20 rounded-xl text-sm font-bold transition-all"
                >
-                 {gapLoading ? 'Analyzing...' : 'Identify Missing Pieces'}
+                 {gapLoading ? 'Analyzing...' : 'Find gaps'}
                </button>
             </div>
           </div>
@@ -694,17 +634,21 @@ export const StylistModule: React.FC = () => {
                     <span className="text-[10px] font-black bg-amber-200 text-amber-800 px-2 py-0.5 rounded-full w-fit uppercase mb-2">{gap.priority}</span>
                     <p className="text-sm font-bold text-slate-900">{gap.suggestedColor} {gap.itemType}</p>
                     <p className="text-[11px] text-slate-500 mt-2 flex-1">{gap.reasoning}</p>
-                    <button 
+                    {aiAvailable && <button 
                       onClick={async () => {
                         setIsSearching(true);
-                        const res = await searchForGapItems(gap);
-                        setSearchResult(res);
-                        setIsSearching(false);
+                        try {
+                          setSearchResult(await searchForGapItems(gap));
+                        } catch {
+                          showToast('The search did not work. Try again.');
+                        } finally {
+                          setIsSearching(false);
+                        }
                       }}
                       className="mt-4 text-[10px] font-black text-indigo-600 uppercase hover:underline"
                     >
-                      {isSearching ? 'Searching...' : 'Find Matches'}
-                    </button>
+                      {isSearching ? 'Searching...' : 'Find some to buy'}
+                    </button>}
                   </div>
                 ))}
               </div>
@@ -729,8 +673,8 @@ export const StylistModule: React.FC = () => {
                 ))}
               </div>
             ) : (
-              <div className="h-96 border-2 border-dashed border-slate-200 rounded-[2.5rem] flex flex-col items-center justify-center text-center p-8">
-                 <p className="text-slate-400 max-w-xs">Select your persona, occasion, and optional weather context to receive tailored styling advice.</p>
+              <div className="h-96 border-2 border-dashed border-white/20 rounded-3xl flex flex-col items-center justify-center text-center p-8">
+                 <p className="text-slate-300 max-w-xs">{items.length < 2 ? 'Add at least one top and one bottom first.' : 'Pick a style and occasion, then make outfits.'}</p>
               </div>
             )}
           </div>
@@ -742,7 +686,7 @@ export const StylistModule: React.FC = () => {
               <div className="w-20 h-20 bg-slate-50 rounded-full flex items-center justify-center mx-auto">
                 <svg className="w-10 h-10 text-slate-200" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z" /></svg>
               </div>
-              <p className="text-slate-400 font-medium">Your lookbook is currently empty.</p>
+              <p className="text-slate-400 font-medium">No saved looks yet.</p>
             </div>
           ) : (
             <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-8">

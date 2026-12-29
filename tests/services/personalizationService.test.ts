@@ -95,7 +95,7 @@ test('rerankOutfitsWithPreferences boosts outfits that match learned preferences
   });
 
   assert.equal(ranked[0].id, 'candidate-match');
-  assert.match(ranked[0].recommendedBecause ?? '', /because you consistently like/i);
+  assert.match(ranked[0].recommendedBecause ?? '', /because you like/i);
   assert.ok((ranked[0].personalizationScore ?? 0) > (ranked[1].personalizationScore ?? 0));
 });
 

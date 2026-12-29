@@ -72,11 +72,11 @@ const buildReason = (outfit: OutfitRecommendation, items: WardrobeItem[], memory
 
   const matchingColors = memory.topColorFamilies.filter((color) => colorFamilies.includes(color));
   if (matchingColors.length) {
-    reasonParts.push(`because you consistently like ${matchingColors.join(' and ')} pieces`);
+    reasonParts.push(`because you like ${matchingColors.join(' and ')} pieces`);
   }
 
   if (memory.favoritePersona && memory.favoritePersona === context.persona) {
-    reasonParts.push(`because ${context.persona} is your strongest persona signal`);
+    reasonParts.push(`because ${context.persona} is the style you save most`);
   }
 
   if (memory.favoriteOccasion && memory.favoriteOccasion === context.occasion) {
@@ -84,10 +84,10 @@ const buildReason = (outfit: OutfitRecommendation, items: WardrobeItem[], memory
   }
 
   if (!reasonParts.length && outfit.generationSource === 'fallback') {
-    reasonParts.push('because the system used a safe fallback built from your existing staples');
+    reasonParts.push('because the pieces work together by color');
   }
 
-  return reasonParts[0] ? `Recommended ${reasonParts[0]}.` : 'Recommended based on your current wardrobe balance and active brief.';
+  return reasonParts[0] ? `Recommended ${reasonParts[0]}.` : 'Recommended for the style and occasion you picked.';
 };
 
 export const rerankOutfitsWithPreferences = (

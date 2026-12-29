@@ -36,11 +36,11 @@ export const getScanFailureMessage = (
 ): string => {
   switch (reason) {
     case 'validation_error':
-      return 'Please provide both subcategory and color name for all items before saving.';
+      return 'Every item needs a type and a color name.';
     case 'capture_error':
       return source === 'live'
         ? 'Camera capture failed. Please retry.'
-        : 'Upload capture failed. Please retry.';
+        : 'That photo could not be opened. Try another one.';
     case 'empty_result':
       if (mode === 'qr') {
         return source === 'live'
@@ -79,7 +79,7 @@ export const getChatFailureMessage = (reason: ChatFailureReason): string => {
     case 'send_error':
       return 'Message failed to send. Please retry in a moment.';
     case 'session_unavailable':
-      return 'The style consultant is not ready yet. Reinitialize chat to retry.';
+      return 'The stylist is not ready yet. Start over to retry.';
     default:
       return assertNever(reason);
   }

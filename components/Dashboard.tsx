@@ -1,12 +1,14 @@
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell, PieChart, Pie } from 'recharts';
-import { WardrobeItem } from '../types';
+import { Category } from '../types';
+import { evennessScore } from '../services/balanceService';
 import { generateClosetIcon } from '../services/geminiService';
 import { analyzeWardrobeGaps } from '../services/stylistService';
+import { isAiAvailable } from '../services/aiClient';
 import { trackEvent } from '../services/analyticsService';
 import { useCloset } from '../contexts/ClosetContext';
-import { buildProductionReadinessSnapshot } from '../services/productionReadinessService';
+import { buildWeeklyPlannerPreview, detectDuplicateCandidates } from '../services/productionReadinessService';
 
 const STYLE_VIBES = [
   { id: 'minimalist', label: 'Minimalist', desc: 'Clean lines, airy space' },
@@ -25,10 +27,13 @@ export const Dashboard: React.FC = () => {
   const [isGapLoading, setIsGapLoading] = useState(false);
   const [gapSuggestion, setGapSuggestion] = useState<{ itemType: string; suggestedColor: string; reasoning: string; priority: 'high' | 'medium' | 'low' } | null>(null);
   const [gapError, setGapError] = useState<string | null>(null);
+  const [aiAvailable, setAiAvailable] = useState(false);
 
-
-
-
+  useEffect(() => {
+    let active = true;
+    void isAiAvailable().then((available) => { if (active) setAiAvailable(available); });
+    return () => { active = false; };
+  }, []);
 
   const stats = useMemo(() => {
     const total = items.length;
@@ -51,12 +56,8 @@ export const Dashboard: React.FC = () => {
       ? Object.entries(familyCounts).sort((a, b) => (b[1] as number) - (a[1] as number))[0][0]
       : 'vibrant colors';
     const categoryValues = Object.values(categoryCounts) as number[];
-    const colorBalanceScore = items.length > 0
-      ? Math.max(35, Math.round((families / Math.max(1, total)) * 100 + 45))
-      : 0;
-    const wardrobeDiversityScore = categoryValues.length > 0
-      ? Math.max(30, Math.round((Math.min(...categoryValues) / Math.max(...categoryValues)) * 100))
-      : 0;
+    const colorBalanceScore = evennessScore(Object.values(familyCounts), 8);
+    const wardrobeDiversityScore = evennessScore(categoryValues, Object.keys(Category).length);
     const mostWornLookType: Record<string, number> = savedOutfits.length > 0
       ? savedOutfits
           .reduce((acc, outfit) => {
@@ -66,7 +67,7 @@ export const Dashboard: React.FC = () => {
       : {};
     const dominantLookType = Object.keys(mostWornLookType).length > 0
       ? Object.entries(mostWornLookType).sort((a, b) => b[1] - a[1])[0][0]
-      : 'Not enough wear data yet';
+      : 'Not known yet';
 
     return { 
       total, colors, families, 
@@ -80,7 +81,8 @@ export const Dashboard: React.FC = () => {
     };
   }, [items, savedOutfits]);
 
-  const productionSnapshot = useMemo(() => buildProductionReadinessSnapshot(items, scans, savedOutfits), [items, scans, savedOutfits]);
+  const weeklyPlan = useMemo(() => buildWeeklyPlannerPreview(savedOutfits), [savedOutfits]);
+  const duplicates = useMemo(() => [...new Set(detectDuplicateCandidates(items).map((candidate) => candidate.reason))].slice(0, 5), [items]);
 
   const handleGenerateInStudio = async () => {
     setIsGenerating(true);
@@ -99,7 +101,7 @@ export const Dashboard: React.FC = () => {
       setGenProgress(100);
       setTimeout(() => setGenProgress(0), 1000);
     } catch (err) {
-      alert("Design Studio encountered a glitch. Please try again.");
+      alert("The icon could not be made. Try again.");
     } finally {
       clearInterval(interval);
       setIsGenerating(false);
@@ -148,35 +150,7 @@ export const Dashboard: React.FC = () => {
 
   return (
     <div className="space-y-8 py-8 animate-in fade-in slide-in-from-bottom-4 duration-700">
-      <section className="rounded-[2.5rem] border border-white/10 bg-white/5 backdrop-blur-2xl p-8 md:p-10 shadow-[0_24px_90px_rgba(15,23,42,0.35)]">
-        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-8">
-          <div className="space-y-4">
-            <div className="inline-flex items-center gap-2 rounded-full border border-indigo-400/20 bg-indigo-400/10 px-4 py-1.5 text-xs font-black uppercase tracking-[0.24em] text-indigo-200">
-              Wardrobe performance overview
-            </div>
-            <div>
-              <h2 className="text-3xl md:text-4xl font-black text-white tracking-tight">Luxury intelligence for every piece you own.</h2>
-              <p className="text-slate-300 mt-3 max-w-2xl leading-relaxed">
-                Track collection density, identify underrepresented tones, and spot the next move your closet needs from a single editorial-style command surface.
-              </p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            {[
-              { label: 'Closet depth', value: `${stats.total} pieces` },
-              { label: 'Dominant family', value: stats.mostCommonColorFamily },
-              { label: 'Balance score', value: `${stats.colorBalanceScore}/100` },
-              { label: 'Style signal', value: stats.dominantLookType },
-            ].map((kpi) => (
-              <div key={kpi.label} className="rounded-2xl border border-white/10 bg-slate-900/50 px-4 py-3">
-                <p className="text-[10px] font-black uppercase tracking-[0.22em] text-slate-400">{kpi.label}</p>
-                <p className="mt-2 text-lg font-black text-white capitalize">{kpi.value}</p>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
+      <h1 className="text-3xl font-bold text-white tracking-tight">Your closet</h1>
 
       {/* Design Studio Modal */}
       {isStudioOpen && (
@@ -185,7 +159,7 @@ export const Dashboard: React.FC = () => {
             {/* Left: Previews */}
             <div className="md:w-1/2 bg-slate-50 p-8 flex flex-col items-center justify-center gap-8 relative overflow-hidden">
               <div className="absolute top-8 left-8">
-                <span className="text-[10px] font-black text-indigo-500 uppercase tracking-widest">Brand Studio</span>
+                <span className="text-[10px] font-black text-indigo-500 uppercase tracking-widest">Preview</span>
               </div>
               
               <div className="relative group">
@@ -224,7 +198,7 @@ export const Dashboard: React.FC = () => {
             {/* Right: Controls */}
             <div className="md:w-1/2 p-10 flex flex-col">
               <div className="flex justify-between items-start mb-10">
-                <h3 className="text-3xl font-black text-slate-900">Design Studio</h3>
+                <h3 className="text-3xl font-black text-slate-900">Closet icon</h3>
                 <button onClick={() => setIsStudioOpen(false)} className="p-2 hover:bg-slate-100 rounded-full transition-colors">
                   <svg className="w-6 h-6 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
                 </button>
@@ -232,7 +206,7 @@ export const Dashboard: React.FC = () => {
 
               <div className="flex-1 space-y-8">
                 <div>
-                  <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-4 block">Select Artistic Vibe</label>
+                  <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-4 block">Style</label>
                   <div className="space-y-2">
                     {STYLE_VIBES.map(v => (
                       <button 
@@ -257,8 +231,8 @@ export const Dashboard: React.FC = () => {
                 </div>
 
                 <div className="bg-slate-50 p-5 rounded-2xl border border-slate-100">
-                   <span className="text-[10px] font-black text-indigo-500 uppercase tracking-widest mb-1 block">Contextual Palette</span>
-                   <p className="text-xs text-slate-600 leading-relaxed">Studio will prioritize <strong>{stats.mostCommonColorFamily}</strong> hues based on your wardrobe DNA.</p>
+                   <span className="text-[10px] font-black text-indigo-500 uppercase tracking-widest mb-1 block">Colors</span>
+                   <p className="text-xs text-slate-600 leading-relaxed">It will lean on <strong>{stats.mostCommonColorFamily}</strong>, your most common color.</p>
                 </div>
               </div>
 
@@ -282,114 +256,27 @@ export const Dashboard: React.FC = () => {
         </div>
       )}
 
-
-
-
-      {import.meta.env.DEV && (
-      <section className="bg-white p-6 rounded-[2rem] border border-slate-100 shadow-sm space-y-6">
-        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6">
-          <div>
-            <p className="text-[10px] font-black text-indigo-500 uppercase tracking-[0.22em]">Multi-agent production center</p>
-            <h3 className="mt-2 text-2xl font-black text-slate-900">Five production agents driving the next roadmap phases.</h3>
-            <p className="mt-2 max-w-3xl text-sm text-slate-500">This command center turns the next five VC-priority phases into visible, testable product systems: ingestion, planning, memory, gap prioritization, and sync readiness.</p>
-          </div>
-          <div className="rounded-2xl border border-emerald-100 bg-emerald-50 px-4 py-3">
-            <p className="text-[10px] font-black uppercase tracking-[0.22em] text-emerald-600">Sync readiness</p>
-            <p className="mt-2 text-xl font-black text-slate-900">{productionSnapshot.syncSummary.syncReadinessScore}/100</p>
-            <p className="text-xs text-slate-500">{productionSnapshot.syncSummary.items} items · {productionSnapshot.syncSummary.scans} scans · {productionSnapshot.syncSummary.savedLooks} saved looks</p>
-          </div>
-        </div>
-
-        <div className="grid md:grid-cols-2 xl:grid-cols-5 gap-4">
-          {productionSnapshot.agentCards.map((agent) => (
-            <div key={agent.id} className="rounded-2xl border border-slate-100 bg-slate-50 p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <p className="text-[10px] font-black uppercase tracking-[0.22em] text-slate-400">{agent.phase}</p>
-                  <h4 className="text-sm font-bold text-slate-900">{agent.title}</h4>
-                </div>
-                <span className={`rounded-full px-2 py-1 text-[10px] font-black uppercase ${agent.status === 'ready' ? 'bg-emerald-100 text-emerald-700' : agent.status === 'needs_attention' ? 'bg-amber-100 text-amber-700' : 'bg-slate-200 text-slate-600'}`}>
-                  {agent.status.replace('_', ' ')}
-                </span>
-              </div>
-              <p className="text-sm font-semibold text-slate-900">{agent.headline}</p>
-              <p className="text-xs text-slate-500 leading-relaxed">{agent.detail}</p>
-              <p className="text-[11px] text-indigo-600 font-semibold">{agent.testingNote}</p>
-            </div>
-          ))}
-        </div>
-
-        <div className="grid lg:grid-cols-[1.3fr,0.9fr,0.8fr] gap-4">
-          <div className="rounded-2xl border border-slate-100 bg-slate-50 p-5">
-            <p className="text-[10px] font-black uppercase tracking-[0.22em] text-slate-400">Planner agent</p>
-            <h4 className="mt-2 text-lg font-bold text-slate-900">Weekly plan preview</h4>
-            <div className="mt-4 space-y-3">
-              {productionSnapshot.weeklyPlan.map((entry) => (
-                <div key={entry.dayLabel} className="flex items-start justify-between gap-3 rounded-xl bg-white border border-slate-100 px-3 py-3">
-                  <div>
-                    <p className="text-[10px] font-black uppercase tracking-[0.22em] text-slate-400">{entry.dayLabel}</p>
-                    <p className="mt-1 text-sm font-bold text-slate-900">{entry.title}</p>
-                  </div>
-                  <p className="max-w-[14rem] text-right text-xs text-slate-500">{entry.note}</p>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="rounded-2xl border border-slate-100 bg-slate-50 p-5">
-            <p className="text-[10px] font-black uppercase tracking-[0.22em] text-slate-400">Ingestion agent</p>
-            <h4 className="mt-2 text-lg font-bold text-slate-900">Duplicate review queue</h4>
-            <div className="mt-4 space-y-3">
-              {productionSnapshot.duplicateCandidates.length > 0 ? productionSnapshot.duplicateCandidates.slice(0, 3).map((candidate) => (
-                <div key={`${candidate.sourceId}-${candidate.duplicateId}`} className="rounded-xl bg-white border border-slate-100 px-3 py-3">
-                  <p className="text-sm font-bold text-slate-900">{candidate.sourceId} ↔ {candidate.duplicateId}</p>
-                  <p className="mt-1 text-xs text-slate-500">{candidate.reason}</p>
-                </div>
-              )) : (
-                <p className="text-sm text-slate-500">No likely duplicates detected in the current wardrobe graph.</p>
-              )}
-            </div>
-          </div>
-
-          <div className="rounded-2xl border border-slate-100 bg-slate-50 p-5">
-            <p className="text-[10px] font-black uppercase tracking-[0.22em] text-slate-400">Gap agent</p>
-            <h4 className="mt-2 text-lg font-bold text-slate-900">Local priority gap</h4>
-            {productionSnapshot.prioritizedGaps[0] ? (
-              <div className="mt-4 space-y-3">
-                <span className={`inline-flex rounded-full px-2 py-1 text-[10px] font-black uppercase ${productionSnapshot.prioritizedGaps[0].priority === 'high' ? 'bg-rose-100 text-rose-700' : productionSnapshot.prioritizedGaps[0].priority === 'medium' ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'}`}>
-                  {productionSnapshot.prioritizedGaps[0].priority} priority
-                </span>
-                <p className="text-sm font-bold text-slate-900">{productionSnapshot.prioritizedGaps[0].suggestedColor} {productionSnapshot.prioritizedGaps[0].itemType}</p>
-                <p className="text-xs text-slate-500">{productionSnapshot.prioritizedGaps[0].reasoning}</p>
-              </div>
-            ) : (
-              <p className="mt-4 text-sm text-slate-500">No local gap identified yet.</p>
-            )}
-          </div>
-        </div>
-      </section>
-      )}
-
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Main Stats */}
-        <div className="lg:col-span-9 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
+        <div className={`${aiAvailable ? 'lg:col-span-9' : 'lg:col-span-12'} grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4`}>
           {[
-            { label: 'Current Items', value: stats.total, icon: '👕' },
-            { label: 'Lifetime Scans', value: totalScannedCount, icon: '📈' },
-            { label: 'Unique Colors', value: stats.colors, icon: '🎨' },
-            { label: 'Color Families', value: stats.families, icon: '🌈' },
-            { label: 'Top Family', value: stats.mostCommonColorFamily, icon: '✨' },
+            { label: 'Items', value: stats.total },
+            { label: 'Added over time', value: totalScannedCount },
+            { label: 'Colors', value: stats.colors },
+            { label: 'Color families', value: stats.families },
+            { label: 'Most common', value: stats.mostCommonColorFamily },
           ].map((stat, idx) => (
             <div key={idx} className="bg-white p-5 rounded-2xl border border-slate-100 shadow-sm transition-transform hover:scale-[1.02]">
-              <div className="text-xl mb-1">{stat.icon}</div>
               <div className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1 leading-none">{stat.label}</div>
               <div className="text-xl font-bold text-slate-900 truncate">{stat.value}</div>
             </div>
           ))}
         </div>
 
-        {/* Brand Identity Card */}
-        <div 
+        {/* Closet icon */}
+        {aiAvailable && (
+        <button
+          type="button"
           onClick={() => setIsStudioOpen(true)}
           className="lg:col-span-3 bg-white p-5 rounded-2xl border border-slate-100 shadow-sm flex flex-col items-center justify-center text-center group cursor-pointer hover:border-indigo-200 hover:shadow-lg transition-all"
         >
@@ -408,30 +295,54 @@ export const Dashboard: React.FC = () => {
             </div>
           </div>
           <div className="mt-3">
-            <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest leading-none">Design Studio</p>
-            <p className="text-xs font-bold text-slate-800 mt-1">Refine Identity</p>
+            <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest leading-none">Closet icon</p>
+            <p className="text-xs font-bold text-slate-800 mt-1">Make an icon</p>
           </div>
-        </div>
+        </button>
+        )}
       </div>
+
+      {savedOutfits.length > 0 && (
+        <section className="bg-white p-6 rounded-3xl border border-slate-100">
+          <h2 className="text-lg font-bold text-slate-900 mb-4">This week, from your saved looks</h2>
+          <ol className="grid sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            {weeklyPlan.map((entry) => (
+              <li key={entry.dayLabel} className="rounded-2xl bg-slate-50 border border-slate-100 p-4">
+                <p className="text-xs font-bold text-indigo-600">{entry.dayLabel}</p>
+                <p className="mt-1 text-sm font-semibold text-slate-900">{entry.title}</p>
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
+
+      {duplicates.length > 0 && (
+        <section className="bg-white p-6 rounded-3xl border border-slate-100">
+          <h2 className="text-lg font-bold text-slate-900">Possible duplicates</h2>
+          <ul className="mt-3 list-disc pl-5 text-sm text-slate-600">
+            {duplicates.map((reason) => <li key={reason}>{reason}</li>)}
+          </ul>
+        </section>
+      )}
 
       <div className="grid lg:grid-cols-12 gap-8">
         <div className="lg:col-span-8 space-y-8">
           <div className="grid md:grid-cols-3 gap-4">
             {[
               {
-                label: 'Color Balance Score',
+                label: 'Color balance',
                 value: `${stats.colorBalanceScore}/100`,
-                note: stats.colorBalanceScore >= 75 ? 'Great spread across color families.' : `Add more ${stats.leastRepresentedFamily.toLowerCase()} pieces for balance.`,
+                note: stats.colorBalanceScore >= 75 ? 'Your colors are well spread.' : `Mostly ${stats.mostCommonColorFamily.toLowerCase()}. You have least in ${stats.leastRepresentedFamily.toLowerCase()}.`,
               },
               {
-                label: 'Wardrobe Diversity',
+                label: 'Category balance',
                 value: `${stats.wardrobeDiversityScore}/100`,
-                note: stats.wardrobeDiversityScore >= 70 ? 'Category mix looks healthy.' : 'Your closet leans heavily into a few categories.',
+                note: stats.wardrobeDiversityScore >= 70 ? 'You have a good mix of categories.' : 'Most of your clothes are in a few categories.',
               },
               {
-                label: 'Most Worn Look Type',
+                label: 'Most saved style',
                 value: stats.dominantLookType,
-                note: savedOutfits.length > 0 ? 'Based on saved looks and wear marks.' : 'Save and wear outfits to unlock this insight.',
+                note: savedOutfits.length > 0 ? 'Based on saved looks and wear marks.' : 'Save outfits to see this.',
               }
             ].map((insight) => (
               <div key={insight.label} className="bg-white p-5 rounded-2xl border border-slate-100 shadow-sm">
@@ -445,14 +356,16 @@ export const Dashboard: React.FC = () => {
           {items.length > 0 ? (
             <>
               <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm">
-                <h3 className="text-lg font-bold text-slate-900 mb-6">Inventory by Family</h3>
+                <h3 className="text-lg font-bold text-slate-900 mb-6">By color</h3>
                 <div className="h-64">
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={stats.familyData}>
                       <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
                       <XAxis dataKey="name" stroke="#94a3b8" fontSize={12} tickLine={false} axisLine={false} />
-                      <YAxis stroke="#94a3b8" fontSize={12} tickLine={false} axisLine={false} />
-                      <Tooltip 
+                      <YAxis allowDecimals={false} stroke="#94a3b8" fontSize={12} tickLine={false} axisLine={false} />
+                      <Tooltip
+                        formatter={(value) => [value, 'Items']}
+                        labelStyle={{ color: '#0f172a' }}
                         cursor={{ fill: '#f8fafc' }}
                         contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 4px 12px rgba(0,0,0,0.1)' }}
                       />
@@ -463,7 +376,7 @@ export const Dashboard: React.FC = () => {
               </div>
 
               <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm">
-                <h3 className="text-lg font-bold text-slate-900 mb-6">Inventory by Category</h3>
+                <h3 className="text-lg font-bold text-slate-900 mb-6">By category</h3>
                 <div className="flex flex-col md:flex-row items-center gap-8">
                   <div className="h-64 w-full md:w-1/2">
                     <ResponsiveContainer width="100%" height="100%">
@@ -490,7 +403,7 @@ export const Dashboard: React.FC = () => {
                           <div className="w-2 h-2 rounded-full" style={{ backgroundColor: ['#6366f1', '#8b5cf6', '#ec4899', '#f43f5e', '#f59e0b'][index % 5] }}></div>
                           <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">{entry.name}</span>
                         </div>
-                        <span className="text-xl font-bold text-slate-800">{entry.value} Items</span>
+                        <span className="text-xl font-bold text-slate-800">{entry.value}</span>
                       </div>
                     ))}
                   </div>
@@ -502,8 +415,8 @@ export const Dashboard: React.FC = () => {
               <div className="w-16 h-16 bg-slate-50 rounded-full flex items-center justify-center mb-4">
                 <svg className="w-8 h-8 text-slate-300" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" /></svg>
               </div>
-              <h4 className="font-bold text-slate-800">No Inventory Data</h4>
-              <p className="text-sm text-slate-500 max-w-xs mt-2">Add items to see your wardrobe analytics and color balance.</p>
+              <h4 className="font-bold text-slate-800">Nothing here yet</h4>
+              <p className="text-sm text-slate-500 max-w-xs mt-2">Add clothes to see your colors and categories.</p>
             </div>
           )}
         </div>
@@ -512,13 +425,13 @@ export const Dashboard: React.FC = () => {
 
           <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm">
             <div className="flex items-start justify-between gap-3 mb-4">
-              <h3 className="text-lg font-bold text-slate-900">Suggested Next Item</h3>
+              <h3 className="text-lg font-bold text-slate-900">What to buy next</h3>
               <button
                 onClick={fetchGapSuggestion}
                 disabled={isGapLoading || items.length === 0}
                 className="px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50"
               >
-                {isGapLoading ? 'Analyzing...' : (gapSuggestion ? 'Refresh' : 'Generate')}
+                {isGapLoading ? 'Analyzing...' : (gapSuggestion ? 'Refresh' : 'Suggest')}
               </button>
             </div>
 
@@ -532,7 +445,7 @@ export const Dashboard: React.FC = () => {
                       ? 'bg-amber-100 text-amber-700'
                       : 'bg-emerald-100 text-emerald-700'
                   }`}>
-                    {gapSuggestion.priority} confidence
+                    {gapSuggestion.priority} priority
                   </span>
                 </div>
                 <p className="text-sm font-bold text-slate-900">
@@ -540,13 +453,13 @@ export const Dashboard: React.FC = () => {
                 </p>
                 <p className="text-xs text-slate-500 leading-relaxed">{gapSuggestion.reasoning}</p>
                 <p className="text-[11px] text-indigo-600 font-semibold">
-                  Insight: your lightest coverage today is in {stats.leastRepresentedFamily.toLowerCase()} tones.
+                  You have least in {stats.leastRepresentedFamily.toLowerCase()}.
                 </p>
               </div>
             ) : (
               <div className="space-y-2">
-                <p className="text-sm text-slate-500">Get one AI recommendation to improve outfit versatility.</p>
-                <p className="text-xs text-slate-400">Current nudge: look for more {stats.leastRepresentedFamily.toLowerCase()} options to diversify your palette.</p>
+                <p className="text-sm text-slate-500">Find the piece that would open up the most outfits.</p>
+                <p className="text-xs text-slate-400">You have least in {stats.leastRepresentedFamily.toLowerCase()}.</p>
               </div>
             )}
 
@@ -557,7 +470,7 @@ export const Dashboard: React.FC = () => {
             <div className="flex items-center justify-between mb-6">
               <h3 className="text-lg font-bold text-slate-900 flex items-center gap-2">
                 <svg className="w-5 h-5 text-indigo-500" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
-                Closet History
+                History
               </h3>
             </div>
             
@@ -575,7 +488,8 @@ export const Dashboard: React.FC = () => {
                       </div>
                       <button 
                         onClick={() => handleDeleteScan(scan.timestamp, scan.items.length)}
-                        className="opacity-0 group-hover:opacity-100 p-1.5 text-slate-300 hover:text-red-500 hover:bg-red-50 rounded-lg transition-all"
+                        aria-label="Delete this entry and its items"
+                        className="md:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 p-1.5 text-slate-300 hover:text-red-500 hover:bg-red-50 rounded-lg transition-all"
                       >
                         <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
                       </button>
@@ -583,7 +497,7 @@ export const Dashboard: React.FC = () => {
                   </div>
                 ))
               ) : (
-                <p className="text-sm text-slate-400 italic pl-8">No closet history yet.</p>
+                <p className="text-sm text-slate-400 italic pl-8">Nothing added yet.</p>
               )}
             </div>
           </div>
