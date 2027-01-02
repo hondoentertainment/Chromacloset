@@ -9,6 +9,7 @@ Your closet is saved in your browser (localStorage). There is no account and no 
 - **Add clothes** by hand or from a photo. The main color is read from the photo in the browser and given an everyday name such as Navy or Olive
 - **Colors**: browse your closet by color
 - **Outfits**: pick a style, an occasion and the weather. Looks are built from color and category rules, and get better as you rate them
+- **Trip**: say how long, what weather and whether there is a dressy evening, and get a small set of clothes that gives a different look each day, with a list to tick while you pack
 - **Home**: totals, how evenly your colors and categories are spread, possible duplicates, a week of saved looks, and what to buy next
 - **Sample closet** to try it without adding anything
 

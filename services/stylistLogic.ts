@@ -1,4 +1,19 @@
-import { Category, type OutfitRecommendation, type WardrobeItem } from '../types.js';
+import { Category, PatternType, type AgentMode, type OutfitRecommendation, type WardrobeItem } from '../types.js';
+
+const QUIET_FAMILIES = ['Neutral', 'Black', 'White', 'Gray', 'Brown'];
+export const isQuiet = (item: WardrobeItem) => QUIET_FAMILIES.includes(item.colorFamily) || item.colorName === 'Navy';
+export const isPatterned = (item: WardrobeItem) => item.patternType !== PatternType.SOLID;
+
+/** How well a top and a bottom go together by color and pattern. */
+export const scorePairing = (top: WardrobeItem, bottom: WardrobeItem, agentMode: AgentMode): number => {
+  let score = 0;
+  const quietCount = [top, bottom].filter(isQuiet).length;
+  score += agentMode === 'Editorial' ? 2 - quietCount : quietCount;
+  if (top.colorFamily === bottom.colorFamily) score -= 1;
+  if (isPatterned(top) && isPatterned(bottom)) score -= 3;
+  else if (isPatterned(top) || isPatterned(bottom)) score += agentMode === 'Precision' ? -1 : 1;
+  return score;
+};
 
 const WEATHER_KEYWORDS = {
   warm: ['sun', 'hot', 'humid', 'summer', 'warm'],

@@ -1,22 +1,8 @@
-import { WardrobeItem, OutfitRecommendation, WardrobeGap, StylePersona, Category, PatternType, AgentMode, ChatMessage } from "../types.js";
+import { WardrobeItem, OutfitRecommendation, WardrobeGap, StylePersona, Category, AgentMode, ChatMessage } from "../types.js";
 import { AGENT_MODE_CONFIG, AI_RUNTIME_PROFILE } from "./aiConfig.js";
 import { callAi, isAiAvailable } from "./aiClient.js";
 import { prioritizeClosetGaps } from "./productionReadinessService.js";
-import { getWeatherFocus, normalizeOutfits } from "./stylistLogic.js";
-
-const QUIET_FAMILIES = ['Neutral', 'Black', 'White', 'Gray', 'Brown'];
-const isQuiet = (item: WardrobeItem) => QUIET_FAMILIES.includes(item.colorFamily) || item.colorName === 'Navy';
-const isPatterned = (item: WardrobeItem) => item.patternType !== PatternType.SOLID;
-
-const scorePairing = (top: WardrobeItem, bottom: WardrobeItem, agentMode: AgentMode): number => {
-  let score = 0;
-  const quietCount = [top, bottom].filter(isQuiet).length;
-  score += agentMode === 'Editorial' ? 2 - quietCount : quietCount;
-  if (top.colorFamily === bottom.colorFamily) score -= 1;
-  if (isPatterned(top) && isPatterned(bottom)) score -= 3;
-  else if (isPatterned(top) || isPatterned(bottom)) score += agentMode === 'Precision' ? -1 : 1;
-  return score;
-};
+import { getWeatherFocus, isPatterned, isQuiet, normalizeOutfits, scorePairing } from "./stylistLogic.js";
 
 const explainPairing = (top: WardrobeItem, bottom: WardrobeItem): string => {
   if (isPatterned(top) !== isPatterned(bottom)) return 'One pattern with one plain piece keeps the look calm.';
