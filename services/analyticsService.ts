@@ -1,7 +1,7 @@
 import { getRuntimeEnv, isRemoteAnalyticsEnabledFromEnv } from './runtimeConfig.js';
 export type AnalyticsEventPayloadMap = {
   app_opened: { source: 'browser' };
-  tab_switched: { to_tab: 'dashboard' | 'scan' | 'explorer' | 'stylist' };
+  tab_switched: { to_tab: 'dashboard' | 'scan' | 'explorer' | 'stylist' | 'trip' };
   scan_started: { source: 'upload' | 'live'; mode: 'cloth' | 'qr' };
   scan_completed: {
     source: 'upload' | 'live';

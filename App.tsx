@@ -11,13 +11,14 @@ import { isInternalToolsEnabled } from './services/runtimeConfig';
 const Dashboard = lazy(() => import('./components/Dashboard').then((m) => ({ default: m.Dashboard })));
 const ColorExplorer = lazy(() => import('./components/ColorExplorer').then((m) => ({ default: m.ColorExplorer })));
 const StylistModule = lazy(() => import('./components/StylistModule').then((m) => ({ default: m.StylistModule })));
+const TripModule = lazy(() => import('./components/TripModule').then((m) => ({ default: m.TripModule })));
 const AnalyticsDebugPanel = lazy(() => import('./components/AnalyticsDebugPanel').then((m) => ({ default: m.AnalyticsDebugPanel })));
 const InternalToolsPanel = lazy(() => import('./components/InternalToolsPanel').then((m) => ({ default: m.InternalToolsPanel })));
 
 const AppShell: React.FC = () => {
   const { items, scans, totalScannedCount, closetIcon, isStorageFull, addScanResult, deleteItem, resetCloset } = useCloset();
   const internalToolsEnabled = isInternalToolsEnabled();
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'scan' | 'explorer' | 'stylist' | 'internal'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'scan' | 'explorer' | 'stylist' | 'trip' | 'internal'>('dashboard');
 
   useEffect(() => {
     trackEvent('app_opened', { source: 'browser' });
@@ -43,7 +44,7 @@ const AppShell: React.FC = () => {
     }
   };
 
-  const handleTabChange = (tab: 'dashboard' | 'scan' | 'explorer' | 'stylist' | 'internal') => {
+  const handleTabChange = (tab: 'dashboard' | 'scan' | 'explorer' | 'stylist' | 'trip' | 'internal') => {
     if (tab === 'internal' && !internalToolsEnabled) {
       return;
     }
@@ -98,6 +99,7 @@ const AppShell: React.FC = () => {
         {activeTab === 'scan' && <ScanModule onScanComplete={handleScanComplete} />}
         {activeTab === 'explorer' && <ColorExplorer items={items} onDelete={deleteItem} />}
         {activeTab === 'stylist' && <StylistModule />}
+        {activeTab === 'trip' && <TripModule onAddClothes={() => handleTabChange('scan')} />}
         {activeTab === 'internal' && internalToolsEnabled && <InternalToolsPanel />}
         </Suspense>
 

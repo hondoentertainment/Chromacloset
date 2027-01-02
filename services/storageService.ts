@@ -1,3 +1,4 @@
+import type { Trip } from './packingService.js';
 import type { OutfitRecommendation, ScanResult, WardrobeItem } from '../types.js';
 
 export const STORAGE_KEYS = {
@@ -6,6 +7,7 @@ export const STORAGE_KEYS = {
   totalScannedCount: 'chromacloset_total_scanned',
   closetIcon: 'chromacloset_brand_icon',
   savedOutfits: 'chromacloset_saved_outfits',
+  trip: 'chromacloset_trip',
 } as const;
 
 export interface PersistedClosetState {
@@ -81,6 +83,18 @@ export const loadSavedOutfits = (): OutfitRecommendation[] => {
 
 export const saveSavedOutfits = (savedOutfits: OutfitRecommendation[]): boolean =>
   trySave(() => localStorage.setItem(STORAGE_KEYS.savedOutfits, JSON.stringify(savedOutfits)));
+
+export const loadTrip = (): Trip | null => {
+  if (!canUseStorage()) return null;
+  const trip = parseJson<Trip | null>(localStorage.getItem(STORAGE_KEYS.trip), null);
+  const isUsable = trip && Number.isFinite(trip.days) && Array.isArray(trip.leftOut) && Array.isArray(trip.packed);
+  return isUsable ? trip : null;
+};
+
+export const saveTrip = (trip: Trip | null): boolean => trySave(() => {
+  if (trip) localStorage.setItem(STORAGE_KEYS.trip, JSON.stringify(trip));
+  else localStorage.removeItem(STORAGE_KEYS.trip);
+});
 
 export const clearClosetStorage = () => {
   if (!canUseStorage()) return;
